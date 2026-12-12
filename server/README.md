@@ -108,6 +108,50 @@ closing its database connections. The compatibility subprocess also deletes
 its uniquely named probe inside the checked transaction. The test does not
 truncate a table or create, drop, or reset a database.
 
+## MinIO source images for local development and CI
+
+Compose builds `Dockerfile.minio` and `Dockerfile.mc` from official source
+commits and tags the local images with those full commits. `pull_policy: build`
+keeps Compose from looking for these local tags in a registry. No image is
+published; these images are only for disposable development and CI, not
+production deployment.
+
+| Image | Official source release | Source commit |
+| --- | --- | --- |
+| Server | [RELEASE.2025-10-15T17-29-55Z](https://github.com/minio/minio/releases/tag/RELEASE.2025-10-15T17-29-55Z) | `9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a` |
+| Client | [RELEASE.2025-08-13T08-35-41Z](https://github.com/minio/mc/releases/tag/RELEASE.2025-08-13T08-35-41Z) | `7394ce0dd2a80935aded936b09fa12cbb3cb8096` |
+
+The server release includes the fix for
+[GHSA-jjjj-jwhf-8rgr](https://github.com/minio/minio/security/advisories/GHSA-jjjj-jwhf-8rgr).
+Do not restore the older September 2025 server. The client's annotated tag
+`d6541ea280b73a834b64d4097e21f2be77676104` resolves to the commit above.
+Both Dockerfiles fetch and verify the exact commit, use the upstream version
+metadata generator, and retain source/version/revision labels and the license.
+
+The Go 1.24.8 builder and Alpine 3.22.2 runtime use immutable multi-platform
+image-index digests in the Dockerfiles. They support native Linux arm64 builds
+on Apple Silicon Docker and Linux amd64 builds in CI. Go toolchain switching
+is disabled, and dependencies come from the upstream `go.mod`/`go.sum` without
+modifying them. The runtime contains the compiled binary, certificates and
+license; Alpine supplies the bootstrap shell, and the server also installs
+curl for the unchanged Compose health check.
+
+The first build downloads Go modules and compiles both programs, so allow
+several minutes and additional Docker build-cache space. Subsequent builds
+reuse Docker layers until a Dockerfile or source pin changes. Runtime Alpine
+packages are resolved from the Alpine repositories at build time; pinning the
+base and source does not promise byte-identical rebuilds of those packages.
+
+To update, verify the official release tag (including annotated-tag resolution),
+review upstream security advisories, and change the full source commit, version
+metadata and labels together with its Compose image tag. Verify new builder
+and runtime index digests include both linux/amd64 and linux/arm64. Build and
+inspect version output and labels, then run `npm run server:container:smoke`
+and the storage compatibility/integration commands against a fresh unique
+Compose project with ephemeral ports, never an existing development volume.
+Keep the current bucket, endpoint, credentials, health check and bootstrap
+contract; do not push images or change production resources.
+
 ## Verify local object storage
 
 Storage commands require explicit S3-compatible settings. MinIO uses path-style
