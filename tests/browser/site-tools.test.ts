@@ -52,11 +52,11 @@ function select(selector: string, value: string) {
   control.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-async function approveLocalSession(targetName: string, mode: 'copy' | 'existing') {
+async function approveLocalSession(targetName: string, mode: 'copy' | 'existing', targetId?: string) {
   await expect.poll(() => dialogRoot().querySelector('select option:nth-child(2)')).toBeTruthy();
   const target = [
     ...dialogRoot().querySelectorAll<HTMLOptionElement>('#automation-session-target option'),
-  ].find((option) => option.textContent?.includes(targetName))!;
+  ].find((option) => targetId ? option.value === targetId : option.textContent?.includes(targetName))!;
   expect(target).toBeTruthy();
   select('#automation-session-target', target.value);
   select('#site-target-mode', mode);
@@ -136,7 +136,7 @@ async function verifyFirstRasterWrite() {
     transactionLimit: 2, lifetimeSeconds: 300,
   }));
   const credential = { requestId: requested.requestId, requestSecret: requested.requestSecret };
-  await approveLocalSession('Untitled', 'copy');
+  await approveLocalSession('Untitled', 'copy', originalId);
   const observe = async (observationClass: string, input = {}) => readResult(credential, result(
     await window.pixelForgeSiteTools.invoke('observe', { ...credential, observationClass, ...input })
   ));
