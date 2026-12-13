@@ -15,7 +15,7 @@ const tokenURLs = {
   github: 'https://github.com/login/oauth/access_token',
 };
 
-export const disabledPaths = [
+const disabledPaths = [
   '/sign-up/email',
   '/sign-in/email',
   '/link-social',
