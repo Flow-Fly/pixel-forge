@@ -180,6 +180,16 @@ export function createOwnerSignInFixture(enrolled = true) {
     }
   }
 
+  function queueUnavailable(provider: Provider) {
+    queueProfile(provider);
+    if (provider === 'google') {
+      pending[0].response = Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+    } else {
+      pending[1].response = Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+      pending.pop();
+    }
+  }
+
   function client() {
     const cookies = new Map<string, string>();
     async function request(path: string, body?: unknown) {
@@ -255,5 +265,5 @@ export function createOwnerSignInFixture(enrolled = true) {
       sessions: database.session.length,
     };
   }
-  return { client, identityState, app };
+  return { client, identityState, app, queueUnavailable };
 }
