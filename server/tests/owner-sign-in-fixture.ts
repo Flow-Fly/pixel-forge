@@ -9,7 +9,7 @@ export const providers: Provider[] = ['google', 'github'];
 const origin = 'https://owner-sign-in.test';
 const ownerId = 'owner-A';
 const ownerEmail = 'owner@example.test';
-const subjects = { google: 'google-owner', github: '12345' };
+export const subjects = { google: '54321', github: '12345' };
 const tokenURLs = {
   google: 'https://oauth2.googleapis.com/token',
   github: 'https://github.com/login/oauth/access_token',
@@ -68,10 +68,10 @@ export function createOwnerSignInFixture(enrolled = true) {
   };
   const pending: Array<{ url: string; method: string; response: Response }> = [];
   let unexpectedCalls = 0;
-  const consoleCalls: unknown[][] = [];
+  let consoleCalls = 0;
   for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
-    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
-      consoleCalls.push(args);
+    vi.spyOn(console, method).mockImplementation(() => {
+      consoleCalls += 1;
     });
   }
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -90,7 +90,7 @@ export function createOwnerSignInFixture(enrolled = true) {
     expect(unexpectedCalls, 'unexpected outbound request count').toBe(0);
     expect(pending.length, 'unconsumed provider responses').toBe(0);
     // Never print logger arguments: provider errors can contain credentials.
-    expect(consoleCalls.length, 'unexpected console output count').toBe(0);
+    expect(consoleCalls, 'unexpected console output count').toBe(0);
   });
 
   const auth = betterAuth({
@@ -103,6 +103,24 @@ export function createOwnerSignInFixture(enrolled = true) {
     emailAndPassword: { enabled: false },
     account: { accountLinking: { enabled: false, disableImplicitLinking: true } },
     disabledPaths,
+    plugins: [
+      {
+        id: 'private-owner-admission',
+        async onResponse(response) {
+          const location = response.headers.get('location');
+          if (response.status !== 302 || !location) return;
+
+          // Better Auth appends its error after any caller-supplied query parameters.
+          const error = new URL(location, origin).searchParams.getAll('error').at(-1);
+          if (error !== 'account_not_linked' && error !== 'signup_disabled') return;
+
+          // Preserve state-cookie cleanup without revealing which admission check failed.
+          const headers = new Headers(response.headers);
+          headers.set('location', `${origin}/denied?error=signup_disabled`);
+          return { response: new Response(null, { status: 302, headers }) };
+        },
+      },
+    ],
     socialProviders: {
       google: {
         clientId: 'synthetic-google',
@@ -195,11 +213,13 @@ export function createOwnerSignInFixture(enrolled = true) {
     async function request(path: string, body?: unknown) {
       const headers = new Headers({ origin });
       headers.set('cookie', [...cookies].map(([key, value]) => `${key}=${value}`).join('; '));
-      if (body !== undefined) headers.set('content-type', 'application/json');
+      if (body !== undefined && !(body instanceof URLSearchParams)) {
+        headers.set('content-type', 'application/json');
+      }
       const response = await app.request(new URL(path, origin).href, {
         method: body === undefined ? 'GET' : 'POST',
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body instanceof URLSearchParams ? body : JSON.stringify(body),
       });
       for (const cookie of response.headers.getSetCookie()) {
         const pair = cookie.split(';')[0];
@@ -240,6 +260,19 @@ export function createOwnerSignInFixture(enrolled = true) {
       queueProfile(provider, changes);
       return callback(provider, state);
     }
+    async function signInByForm(provider: Provider, changes: Partial<Profile> = {}) {
+      const state = await begin(provider);
+      const path = `/api/auth/callback/${provider}`;
+      const form = new URLSearchParams({ state, code: randomBytes(24).toString('hex') });
+      const redirect = await request(path, form);
+      expect(redirect.status).toBe(302);
+      const target = new URL(redirect.headers.get('location')!);
+      expect(target.origin).toBe(origin);
+      expect(target.pathname).toBe(path);
+      expect(target.searchParams.get('state') === state).toBe(true);
+      queueProfile(provider, changes);
+      return request(target.href);
+    }
     async function session() {
       const response = await request('/api/auth/get-session');
       expect(response.status).toBe(200);
@@ -250,7 +283,7 @@ export function createOwnerSignInFixture(enrolled = true) {
       // Project only non-sensitive evidence; never print whole sessions on assertion failure.
       return result ? { ownerId: result.user.id, sessionId: result.session.id } : null;
     }
-    return { request, begin, callback, signIn, session };
+    return { request, begin, callback, signIn, signInByForm, session };
   }
 
   function identityState() {

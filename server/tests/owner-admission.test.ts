@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createOwnerSignInFixture, providers } from './owner-sign-in-fixture.js';
+import { createOwnerSignInFixture, providers, subjects } from './owner-sign-in-fixture.js';
 
 function denial(response: Response) {
   expect(response.status).toBe(302);
@@ -7,6 +7,13 @@ function denial(response: Response) {
   expect(location.pathname).toBe('/denied');
   // Only retain the public coarse error, never callback state or provider data.
   return location.searchParams.get('error');
+}
+
+async function expectPrivateRefusal(response: Response) {
+  // Compare the entire redirect and body without printing sensitive values on failure.
+  const target = 'https://owner-sign-in.test/denied?error=signup_disabled';
+  expect(response.headers.get('location') === target).toBe(true);
+  expect((await response.text()).length).toBe(0);
 }
 
 describe('closed owner admission at the Better Auth handler', () => {
@@ -32,7 +39,8 @@ describe('closed owner admission at the Better Auth handler', () => {
       for (const email of ['unrelated@example.test', 'owner@example.test']) {
         const visitor = fixture.client();
         const response = await visitor.signIn(provider, { subject: '67890', email });
-        expect(denial(response)).toBeTruthy();
+        expect(denial(response)).toBe('signup_disabled');
+        await expectPrivateRefusal(response);
         expect(await visitor.session()).toBeNull();
         expect(fixture.identityState()).toEqual(before);
         expect((await owner.session())?.ownerId).toBe('owner-A');
@@ -64,14 +72,31 @@ describe('closed owner admission at the Better Auth handler', () => {
     }
   );
 
+  it.each(providers)('applies closed admission to %s form callbacks', async (provider) => {
+    const fixture = createOwnerSignInFixture();
+    const owner = fixture.client();
+    await owner.signInByForm(provider);
+    expect((await owner.session())?.ownerId).toBe('owner-A');
+    const before = fixture.identityState();
+
+    for (const email of ['unrelated@example.test', 'owner@example.test']) {
+      const visitor = fixture.client();
+      const response = await visitor.signInByForm(provider, { subject: '67890', email });
+      expect(denial(response)).toBe('signup_disabled');
+      await expectPrivateRefusal(response);
+      expect(await visitor.session()).toBeNull();
+      expect(fixture.identityState()).toEqual(before);
+    }
+    expect((await owner.session())?.ownerId).toBe('owner-A');
+  });
+
   it.each(providers)(
     'does not confuse a subject from the other provider with a %s binding',
     async (provider) => {
       const fixture = createOwnerSignInFixture();
       const before = fixture.identityState();
       const visitor = fixture.client();
-      // Google's opaque subject is changed to GitHub's subject. GitHub only accepts numeric IDs.
-      const subject = provider === 'google' ? '12345' : '67890';
+      const subject = provider === 'google' ? subjects.github : subjects.google;
       expect(denial(await visitor.signIn(provider, { subject }))).toBeTruthy();
       expect(await visitor.session()).toBeNull();
       expect(fixture.identityState()).toEqual(before);

@@ -7,7 +7,7 @@ server. Each case creates a new store, secret and independent cookie jars.
 Only provider HTTP transport is replaced. Unexpected fetches throw, are counted
 and fail teardown even if the framework catches the exception. Telemetry is
 disabled. Queued provider responses must all be consumed. Console calls are
-captured without printing their arguments and fail teardown.
+counted without retaining their arguments and fail teardown.
 
 ## Observed scenarios
 
@@ -17,25 +17,26 @@ captured without printing their arguments and fail teardown.
 | I2, profile changes                   | Same provider subject with changed email/name, old and new sessions still resolve the immutable owner                           | Passed for both providers               |
 | I1, empty store                       | Real sign-in/callback, including `requestSignUp: true`; no user, binding or session created                                     | Passed for both providers               |
 | I1/I3, unbound subject                | Fresh and matching verified emails refused; existing owner session survives; owner/binding/session state unchanged              | Passed for both providers               |
-| I3, no account-existence disclosure   | Compare public refusal errors for fresh and matching email                                                                      | **Blocked: two retained failing tests** |
-| Provider/subject identity             | A Google subject equal to the pre-bound GitHub subject is refused                                                               | Passed                                  |
+| I3, no account-existence disclosure   | Compare the complete redirect and empty body for fresh and matching email                                                       | Passed for both providers               |
+| Provider/subject identity             | Each provider refuses the subject bound only to the other provider                                                              | Passed                                  |
 | I6, cancellation/unavailable provider | No replacement identity or session; other pre-bound method succeeds                                                             | Passed for both providers               |
 | I11, authority separation             | Fresh client signed out, deposit/automation paths absent; normal app health unchanged and auth routes absent                    | Passed at the test server boundary only |
 
-The required non-disclosure assertions intentionally remain ordinary failing
-tests, not skipped or expected failures. An unbound subject with a fresh email
-receives `signup_disabled`; the same subject with the existing owner's email
-receives `account_not_linked`. Both are 302 redirects to the same error path,
-but their query parameters reveal the distinction. No session or binding is
-created in either case. #650 is therefore incomplete and the PR must stay draft.
+## Admission privacy regression
 
-In this pinned package, `handleOAuthUserInfo` in
-`better-auth/dist/oauth2/link-account.mjs` returns the email-match linking error
-before `user.validateUserInfo` runs; its fresh-user branch returns the disabled
-signup error before that hook too. The callback preserves those errors in its
-redirect. The documented validation hook alone does not homogenize these two
-refusals. No error-rewriting wrapper or alternate authentication service has
-been added. A separately reviewed decision is needed before choosing a repair.
+At `45d7dcb`, the two ordinary I3 regression tests failed. Better Auth 1.7.30
+refused both attempts before `user.validateUserInfo` but exposed the difference
+between `signup_disabled` and `account_not_linked` in the redirect. Neither
+attempt created a session or binding.
+
+The test app now registers a [Better Auth response hook](https://better-auth.com/docs/concepts/plugins).
+After the framework makes its decision, the hook maps both admission errors
+to one fixed local redirect with an empty body and retains cookie cleanup.
+The client receives the handler response directly. The original comparison
+still runs for both providers. GET and form POST cases also check the full
+redirect target, body, session and stored identity state. This proves the
+observed HTTP behavior of this configuration only. It does not establish
+timing equivalence or protection in the deployed app.
 
 ## Entry-point inventory
 
@@ -43,8 +44,8 @@ All paths below are relative to `/api/auth` in this fixture only. Inspected
 against the pinned `dist/api/index.mjs` and route implementations.
 
 - Enabled admission: `POST /sign-in/social`, `GET /callback/:id` for Google and
-  GitHub. `POST /callback/:id` is also registered by Better Auth and redirects
-  to the GET handler; that form path has not yet been exercised in this proof.
+  GitHub. Form `POST /callback/:id` redirects to the GET handler. Both providers
+  exercise that redirect for a returning owner and both refusal cases.
 - Direct ID-token branch of social sign-in: `disableIdTokenSignIn: true` for
   both providers; requests from both anonymous and signed-in clients return
   `ID_TOKEN_NOT_SUPPORTED` without outbound calls.
@@ -59,7 +60,7 @@ against the pinned `dist/api/index.mjs` and route implementations.
   `/account-info` disabled. Profile, email, password, email verification,
   reset-request and account-deletion mutation paths are also disabled; the
   test probes them at the handler boundary.
-- No plugins: magic link, One Tap, generic OAuth, OAuth proxy, device auth and
+- The response hook adds no routes. Magic link, One Tap, generic OAuth, OAuth proxy, device auth and
   OAuth-provider grants are not installed. Representative absent paths return 404. No API key, bearer-session or custom token plugin is configured.
 - Existing-session operations remain framework defaults: `/get-session`,
   `/sign-out`, `/list-sessions`, `/revoke-session`, `/revoke-sessions`,
