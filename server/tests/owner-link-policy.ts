@@ -36,7 +36,7 @@ export function ownerLinkPolicy(
   beforeWrite?: () => void
 ) {
   const linkStates = new Set<string>();
-  const provenStates = new Set<string>();
+  const provenRequests = new WeakSet<Request>();
   const intents = new Map<string, Intent>();
   const completing = new Set<string>();
   const authorized = new WeakMap<object, Intent>();
@@ -75,47 +75,78 @@ export function ownerLinkPolicy(
     });
     return ctx.json({ url: url.toString() });
   }
+  function verifiedProof(data: Parameters<Validation>[0], intent: Intent): Proof {
+    if (data.source.method !== 'oauth') throw denied();
+    const oauth = data.source.oauth;
+    if (!oauth || oauth.providerId !== intent.provider) throw denied();
+    const profile = oauth.profile as Record<string, unknown> | undefined;
+    if (!profile) throw denied();
+    const subject = oauth.providerId === 'google' ? profile.sub : profile.id;
+    if (subject === undefined) throw denied();
+    return { provider: intent.provider, subject: String(subject), profile, user: data.user };
+  }
+  function advanceProof(intent: Intent, proof: Proof) {
+    if (intent.phase === 'existing') {
+      if (
+        intent.owner !== 'owner-A' ||
+        proof.provider !== initialProvider ||
+        proof.subject !== initialSubject
+      )
+        throw denied();
+      intent.phase = 'choose';
+      return;
+    }
+    if (intent.phase !== 'candidate') throw denied();
+    intent.proof = proof;
+    intent.phase = 'confirm';
+  }
+  async function freshIntent(ctx: Context, intent: Intent) {
+    const current = await session(ctx);
+    if (
+      current.session.id !== intent.session ||
+      current.user.id !== intent.owner ||
+      Date.now() >= intent.deadline
+    )
+      throw denied();
+    return current;
+  }
+  function confirmedProof(ctx: Context, intent: Intent) {
+    if (intent.phase !== 'confirm' || !intent.proof || ctx.body?.intentId !== intent.id)
+      throw denied();
+    if (completing.has(intent.owner) || linkedOwners.has(intent.owner)) throw denied();
+    return intent.proof;
+  }
+  function writable(intent: Intent) {
+    return Date.now() < intent.deadline && !linkedOwners.has(intent.owner);
+  }
+  async function callbackIntent(ctx: Context) {
+    const state = await getOAuthState();
+    const { intent } = await active(ctx);
+    if (state?.serverContext?.ownerLink !== intent.id || state.serverContext.phase !== intent.phase)
+      throw denied();
+    return intent;
+  }
+  function matchesProof(
+    account: { userId: string; providerId: string; accountId: string },
+    intent: Intent
+  ) {
+    return (
+      account.userId === intent.owner &&
+      account.providerId === intent.provider &&
+      account.accountId === intent.proof?.subject
+    );
+  }
   const validate: Validation = async (data, ctx) => {
     if (data.source.action !== 'link-account') return;
     const writeIntent = authorized.get(ctx);
     if (writeIntent) {
-      if (Date.now() >= writeIntent.deadline || linkedOwners.has(writeIntent.owner))
-        return { error: 'link_denied' };
+      if (!writable(writeIntent)) return { error: 'link_denied' };
       return;
     }
-    const state = await getOAuthState();
     try {
-      const { intent } = await active(ctx);
-      if (
-        state?.serverContext?.ownerLink !== intent.id ||
-        state.serverContext.phase !== intent.phase ||
-        data.source.method !== 'oauth'
-      )
-        throw denied();
-      const oauth = data.source.oauth;
-      const profile = oauth?.profile as Record<string, unknown> | undefined;
-      const subject = oauth?.providerId === 'google' ? profile?.sub : profile?.id;
-      if (!profile || subject === undefined || oauth?.providerId !== intent.provider)
-        throw denied();
-      if (intent.phase === 'existing') {
-        if (
-          intent.owner !== 'owner-A' ||
-          intent.provider !== initialProvider ||
-          String(subject) !== initialSubject
-        )
-          throw denied();
-        intent.phase = 'choose';
-      } else if (intent.phase === 'candidate') {
-        intent.proof = {
-          provider: intent.provider,
-          subject: String(subject),
-          profile,
-          user: data.user,
-        };
-        intent.phase = 'confirm';
-      } else throw denied();
-      const callbackState = ctx.query?.state;
-      if (typeof callbackState === 'string') provenStates.add(callbackState);
+      const intent = await callbackIntent(ctx);
+      advanceProof(intent, verifiedProof(data, intent));
+      if (ctx.request) provenRequests.add(ctx.request);
       return { error: 'link_pending' };
     } catch {
       return { error: 'link_denied' };
@@ -181,26 +212,12 @@ export function ownerLinkPolicy(
         async (ctx) => {
           post(ctx);
           const { current, intent } = await active(ctx);
-          if (
-            intent.phase !== 'confirm' ||
-            !intent.proof ||
-            completing.has(current.user.id) ||
-            linkedOwners.has(current.user.id) ||
-            ctx.body?.intentId !== intent.id
-          )
-            throw denied();
+          const proof = confirmedProof(ctx, intent);
           intents.delete(current.session.id);
           completing.add(current.user.id);
           try {
-            const fresh = await session(ctx);
-            if (
-              fresh.session.id !== intent.session ||
-              fresh.user.id !== intent.owner ||
-              Date.now() >= intent.deadline
-            )
-              throw denied();
+            await freshIntent(ctx, intent);
             authorized.set(ctx, intent);
-            const proof = intent.proof;
             const result = await linkOAuthAccount(ctx, {
               link: { userId: current.user.id, email: current.user.email },
               userInfo: proof.user,
@@ -223,7 +240,7 @@ export function ownerLinkPolicy(
     const state = url.searchParams.get('state');
     if (!url.pathname.startsWith('/api/auth/callback/') || !state || !linkStates.has(state))
       return response;
-    const pending = provenStates.delete(state);
+    const pending = provenRequests.delete(request);
     const headers = new Headers(response.headers);
     headers.set('location', origin + '/link-result?status=' + (pending ? 'pending' : 'denied'));
     return new Response(null, { status: 302, headers });
@@ -235,20 +252,13 @@ export function ownerLinkPolicy(
     beforeWrite?.();
     if (!ctx) return false;
     const intent = authorized.get(ctx);
-    if (!intent || Date.now() >= intent.deadline || linkedOwners.has(intent.owner)) return false;
-    const current = await session(ctx);
-    if (
-      current.session.id !== intent.session ||
-      current.user.id !== intent.owner ||
-      Date.now() >= intent.deadline
-    )
+    if (!intent || !writable(intent)) return false;
+    try {
+      await freshIntent(ctx, intent);
+    } catch {
       return false;
-    if (
-      account.userId !== intent.owner ||
-      account.providerId !== intent.proof?.provider ||
-      account.accountId !== intent.proof.subject
-    )
-      return false;
+    }
+    if (!matchesProof(account, intent)) return false;
     return { data: account };
   };
   return { plugin, validate, beforeCreate, normalize };
