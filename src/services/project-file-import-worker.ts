@@ -5,22 +5,28 @@ import type { ImportWorkerReply, ImportWorkerRequest } from './project-file-impo
 
 self.onmessage = async (event: MessageEvent<ImportWorkerRequest>) => {
   const { file, projectId } = event.data;
-  const reply = (message: ImportWorkerReply) => self.postMessage(message);
+  let result: ImportWorkerReply;
   try {
     const decoded = decodeProjectFileWithDiagnostics(
       JSON.parse(pako.inflate(new Uint8Array(await file.arrayBuffer()), { to: 'string' }))
     );
     const db = await openPixelForgeDb();
     await createProjectRecord(db, projectId, { ...decoded.project, version: PROJECT_VERSION });
-    reply({ status: 'committed', projectId, compatibility: decoded.compatibility });
+    result = { status: 'committed', projectId, compatibility: decoded.compatibility };
   } catch (error) {
-    reply({
+    result = {
       status: 'failed',
       projectId,
       error: {
         name: error instanceof Error ? error.name : 'Error',
         message: error instanceof Error ? error.message : String(error),
       },
-    });
+    };
+  }
+  try {
+    self.postMessage(result);
+  } catch {
+    // A reply failure cannot undo the durable create or prove it did not happen.
+    self.postMessage({ status: 'uncertain', projectId } satisfies ImportWorkerReply);
   }
 };

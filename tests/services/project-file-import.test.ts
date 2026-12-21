@@ -375,43 +375,46 @@ describe('compressed worker orchestration', () => {
 });
 
 describe('compressed worker protocol failures', () => {
-  it.each([{ status: 'committed', compatibility: null }, { status: 'failed' }])(
-    'rejects malformed replies without falling back: %j',
-    async (reply) => {
-      const deps = {
-        ...dependencies(),
-        projectLibrary: {
-          ...dependencies().projectLibrary,
-          inspectImportedProject: vi.fn(async () => undefined),
-        },
-      };
-      vi.stubGlobal(
-        'Worker',
-        class {
-          addEventListener = vi.fn();
-          onmessage: ((event: MessageEvent) => void) | null = null;
-          terminate = vi.fn();
-          postMessage(request: { projectId: string }) {
-            queueMicrotask(() =>
-              this.onmessage?.({ data: { ...reply, projectId: request.projectId } } as MessageEvent)
-            );
-          }
+  it.each([
+    { status: 'committed', compatibility: null },
+    { status: 'failed' },
+    { status: 'uncertain' },
+  ])('rejects unacknowledged replies without falling back: %j', async (reply) => {
+    const deps = {
+      ...dependencies(),
+      projectLibrary: {
+        ...dependencies().projectLibrary,
+        inspectImportedProject: vi.fn(async () => undefined),
+      },
+    };
+    vi.stubGlobal(
+      'Worker',
+      class {
+        addEventListener = vi.fn();
+        onmessage: ((event: MessageEvent) => void) | null = null;
+        terminate = vi.fn();
+        postMessage(request: { projectId: string }) {
+          queueMicrotask(() =>
+            this.onmessage?.({ data: { ...reply, projectId: request.projectId } } as MessageEvent)
+          );
         }
-      );
-      try {
-        await expect(
-          new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
-            new File(['bytes'], 'input.pf')
-          )
-        ).rejects.toThrow('communication failed');
-        expect(deps.projectLibrary.inspectImportedProject).toHaveBeenCalledOnce();
-        expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
-        expect(deps.workspace.openProject).not.toHaveBeenCalled();
-      } finally {
-        vi.unstubAllGlobals();
       }
+    );
+    try {
+      await expect(
+        new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
+          new File(['bytes'], 'input.pf')
+        )
+      ).rejects.toThrow('communication failed');
+      expect(deps.projectLibrary.inspectImportedProject).toHaveBeenCalledOnce();
+      expect(deps.projectLibrary.deleteProject).not.toHaveBeenCalled();
+      expect(deps.telemetry.record).not.toHaveBeenCalled();
+      expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
+      expect(deps.workspace.openProject).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
     }
-  );
+  });
 
   it('lets a task run while the worker request is pending, then rolls back only its committed ID on open failure', async () => {
     let deliver: (() => void) | undefined;
