@@ -62,13 +62,13 @@ describe('compressed import module worker', () => {
 
 it('rejects native worker messageerror events immediately after dispatch', async () => {
   const NativeWorker = globalThis.Worker;
-  let worker: Worker | undefined;
+  const workers: Worker[] = [];
   vi.stubGlobal(
     'Worker',
     class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        worker = this;
+        workers.push(this);
       }
     }
   );
@@ -80,11 +80,11 @@ it('rejects native worker messageerror events immediately after dispatch', async
     failure = error;
   });
   try {
-    worker!.dispatchEvent(new MessageEvent('messageerror'));
+    workers[0].dispatchEvent(new MessageEvent('messageerror'));
     await Promise.resolve();
     expect(failure).toMatchObject({ name: 'ImportCommitUncertainError' });
   } finally {
-    worker!.dispatchEvent(new ErrorEvent('error'));
+    workers[0].dispatchEvent(new ErrorEvent('error'));
     await pending;
     vi.unstubAllGlobals();
   }
