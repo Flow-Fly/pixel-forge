@@ -126,13 +126,14 @@ export function updateCelIndexBuffer(
  * Called when palette colors change.
  */
 export function rebuildAllCelCanvases(cels: Map<string, Cel>, palette: string[]): void {
-  for (const [_key, cel] of cels) {
-    // Skip cels without index buffers (empty/linked cels sharing transparent canvas)
-    if (!cel.indexBuffer) continue;
-    // Skip text cels (they don't use indexed colors)
-    if (cel.textCelData) continue;
-    // Rebuild canvas from index buffer
+  const rebuilt = new Map<HTMLCanvasElement, Uint8Array>();
+  for (const cel of cels.values()) {
+    if (!cel.indexBuffer || cel.textCelData) continue;
+
+    // Linked cels share both objects. A different buffer still needs to repaint.
+    if (rebuilt.get(cel.canvas) === cel.indexBuffer) continue;
     rebuildCanvasFromIndices(cel.canvas, cel.indexBuffer, palette);
+    rebuilt.set(cel.canvas, cel.indexBuffer);
   }
 }
 

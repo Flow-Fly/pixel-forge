@@ -10,7 +10,9 @@ function canvasWithPixels(pixels: number[]): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = pixels.length / 4;
   canvas.height = 1;
-  canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(pixels), canvas.width, 1), 0, 0);
+  canvas
+    .getContext('2d')!
+    .putImageData(new ImageData(new Uint8ClampedArray(pixels), canvas.width, 1), 0, 0);
   return canvas;
 }
 
@@ -38,7 +40,10 @@ it('scans actual nontransparent RGB once per shared canvas and converts distinct
   const canvas = canvasWithPixels([255, 0, 0, 255, 255, 0, 0, 128, 0, 0, 0, 0, 0, 255, 0, 255]);
   const read = vi.spyOn(canvas.getContext('2d')!, 'getImageData');
   const convert = vi.spyOn(Number.prototype, 'toString');
-  const cels = new Map([['a', cel(canvas, 'a')], ['b', cel(canvas, 'b')]]);
+  const cels = new Map([
+    ['a', cel(canvas, 'a')],
+    ['b', cel(canvas, 'b')],
+  ]);
   cels.get('a')!.indexBuffer = new Uint8Array([2, 2, 2, 2]);
   const colors = scanUsedColorsFromCanvas(cels);
   const conversions = convert.mock.calls.filter(([radix]) => radix === 16).length;
@@ -54,12 +59,17 @@ it('keeps project usage isolated and does not publish a failed partial scan', ()
   const other = createProjectContext();
   const first = canvasWithPixels([255, 0, 0, 255]);
   const broken = canvasWithPixels([0, 255, 0, 255]);
-  vi.spyOn(broken.getContext('2d')!, 'getImageData').mockImplementation(() => { throw new Error('read failed'); });
+  vi.spyOn(broken.getContext('2d')!, 'getImageData').mockImplementation(() => {
+    throw new Error('read failed');
+  });
   try {
     other.animation.cels.value = new Map([['a', cel(first, 'a')]]);
     other.palette.refreshUsedColors();
     target.palette.usedColors.value = new Set(['#0000ff']);
-    target.animation.cels.value = new Map([['a', cel(first, 'a')], ['b', cel(broken, 'b')]]);
+    target.animation.cels.value = new Map([
+      ['a', cel(first, 'a')],
+      ['b', cel(broken, 'b')],
+    ]);
     expect(() => target.palette.refreshUsedColors()).toThrow('read failed');
     expect(target.palette.usedColors.value).toEqual(new Set(['#0000ff']));
     expect(other.palette.usedColors.value).toEqual(new Set(['#ff0000']));
