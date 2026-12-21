@@ -28,6 +28,7 @@ it('retains only the visible composite window across scrolling, revision and pro
     order,
     duration: 100,
   }));
+  context.animation.currentFrameId.value = 'frame-1';
   setActiveProjectContext(context);
   const spy = vi.mocked(composition.compositeFrame);
   const timeline = document.createElement('pf-timeline');
@@ -37,6 +38,13 @@ it('retains only the visible composite window across scrolling, revision and pro
   const viewport = timeline.shadowRoot!.querySelector<HTMLElement>('.header-frames')!;
   const header = viewport.querySelector('pf-timeline-header')!;
   const cells = header.shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const markers = [...cells.shadowRoot!.querySelectorAll<HTMLElement>('.frame-number')];
+  expect([0, 1, 4].map((index) => getComputedStyle(markers[index]).display)).toEqual([
+    'block',
+    'block',
+    'block',
+  ]);
+  expect(getComputedStyle(markers[2]).display).toBe('none');
   const maximum = Math.ceil(viewport.clientWidth / 32) + 9;
   expect(spy.mock.calls.length).toBeGreaterThan(0);
   expect(spy.mock.calls.length).toBeLessThanOrEqual(maximum);
@@ -54,6 +62,17 @@ it('retains only the visible composite window across scrolling, revision and pro
   await settle();
   expect(spy.mock.calls.length).toBeGreaterThan(0);
   expect(spy.mock.calls.length).toBeLessThanOrEqual(maximum);
+  const buttons = [...cells.shadowRoot!.querySelectorAll<HTMLButtonElement>('button')];
+  buttons[0].focus();
+  buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  await settle();
+  const lastMarker = markers[999];
+  expect(lastMarker.textContent).toBe('1000');
+  expect(getComputedStyle(lastMarker).display).toBe('block');
+  expect(lastMarker.getBoundingClientRect().bottom).toBeLessThan(
+    buttons[999].querySelector('.preview')!.getBoundingClientRect().top
+  );
+  expect(context.animation.currentFrameId.value).toBe('frame-1');
   const other = createProjectContext();
   contexts.push(other);
   spy.mockClear();
@@ -145,7 +164,7 @@ it('keeps collapsed frame identity and suppresses docking while reordering', asy
   buttons[0].dispatchEvent(new DragEvent('dragstart', { dataTransfer: transfer, bubbles: true }));
   await settle();
   await new Promise((resolve) => setTimeout(resolve, 180));
-  expect(buttons[0].querySelector('.preview')!.getBoundingClientRect().width).toBe(26);
+  expect(buttons[0].querySelector('.preview')!.getBoundingClientRect().width).toBe(30);
   buttons[1].dispatchEvent(
     new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true })
   );
@@ -212,4 +231,125 @@ it('keeps metadata anchored after keyboard scrolling and hides it on ordinary sc
     expect(art.left).toBeGreaterThanOrEqual(bounds.left);
     expect(art.right).toBeLessThanOrEqual(bounds.right);
   }
+});
+
+it('contains header navigation before window editor shortcuts can select another frame', async () => {
+  const context = createProjectContext();
+  contexts.push(context);
+  context.animation.addFrame(false);
+  setActiveProjectContext(context);
+  const timeline = document.createElement('pf-timeline');
+  document.body.append(timeline);
+  await settle();
+  const cells = timeline
+    .shadowRoot!.querySelector('pf-timeline-header')!
+    .shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const button = cells.shadowRoot!.querySelector('button')!;
+  const shortcut = vi.fn();
+  window.addEventListener('keydown', shortcut);
+  try {
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ']) {
+      button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
+    }
+    expect(shortcut).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener('keydown', shortcut);
+  }
+});
+
+it('scrubs only Preview and restores selection on exit, playback, drag, scroll, switch and teardown', async () => {
+  await import('../../src/components/preview/pf-preview-overlay');
+  const context = createProjectContext();
+  contexts.push(context);
+  context.animation.addFrame(false);
+  const [first, second] = context.animation.frames.value;
+  const layer = context.layers.layers.value[0];
+  for (const [frame, color] of [
+    [first, '#ff0000'],
+    [second, '#00ff00'],
+  ] as const) {
+    const cel = context.animation.cels.value.get(context.animation.getCelKey(layer.id, frame.id))!;
+    const canvas = document.createElement('canvas');
+    canvas.width = cel.canvas.width;
+    canvas.height = cel.canvas.height;
+    context.animation.cels.value = new Map(context.animation.cels.value).set(
+      context.animation.getCelKey(layer.id, frame.id),
+      { ...cel, canvas }
+    );
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, cel.canvas.width, cel.canvas.height);
+  }
+  context.animation.goToFrame(first.id);
+  const selectedCels = new Set([context.animation.getCelKey(layer.id, first.id)]);
+  context.animation.selectedCelKeys.value = selectedCels;
+  const revision = context.project.revision.value;
+  setActiveProjectContext(context);
+  const timeline = document.createElement('pf-timeline');
+  timeline.style.cssText = 'display:flex;width:400px;height:300px';
+  const preview = document.createElement('pf-preview-overlay');
+  document.body.append(timeline, preview);
+  await settle();
+  const viewport = timeline.shadowRoot!.querySelector<HTMLElement>('.header-frames')!;
+  const cells = viewport
+    .querySelector('pf-timeline-header')!
+    .shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const buttons = [...cells.shadowRoot!.querySelectorAll<HTMLButtonElement>('button')];
+  const title = () => preview.shadowRoot!.querySelector('.header-title')!.textContent;
+  const pixel = () => [
+    ...preview
+      .shadowRoot!.querySelector<HTMLCanvasElement>('.preview-canvas')!
+      .getContext('2d')!
+      .getImageData(0, 0, 1, 1).data,
+  ];
+  const hoverSecond = async () => {
+    buttons[1].dispatchEvent(new MouseEvent('mouseenter'));
+    await settle();
+    expect(context.animation.previewFrameId.value).toBe(second.id);
+    expect(title()).toContain('Preview · 2');
+    expect(pixel()).toEqual([0, 255, 0, 255]);
+    expect(context.animation.currentFrameId.value).toBe(first.id);
+    expect(context.animation.selectedCelKeys.value).toBe(selectedCels);
+    expect(context.project.revision.value).toBe(revision);
+  };
+  await hoverSecond();
+  buttons[1].dispatchEvent(new MouseEvent('mouseleave'));
+  await settle();
+  expect(context.animation.previewFrameId.value).toBeNull();
+  expect(title()).toContain('Preview · 1');
+  expect(pixel()).toEqual([255, 0, 0, 255]);
+  buttons[1].focus();
+  await settle();
+  expect(context.animation.previewFrameId.value).toBe(second.id);
+  buttons[1].blur();
+  expect(context.animation.previewFrameId.value).toBeNull();
+  await hoverSecond();
+  context.animation.isPlaying.value = true;
+  await settle();
+  expect(context.animation.previewFrameId.value).toBeNull();
+  expect(pixel()).toEqual([255, 0, 0, 255]);
+  context.animation.isPlaying.value = false;
+  await settle();
+  expect(context.animation.previewFrameId.value).toBeNull();
+  await hoverSecond();
+  buttons[1].dispatchEvent(new DragEvent('dragstart', { dataTransfer: new DataTransfer() }));
+  expect(context.animation.previewFrameId.value).toBeNull();
+  buttons[1].dispatchEvent(new DragEvent('dragend'));
+  await hoverSecond();
+  viewport.dispatchEvent(new Event('scroll'));
+  expect(context.animation.previewFrameId.value).toBeNull();
+  await hoverSecond();
+  const other = createProjectContext();
+  contexts.push(other);
+  setActiveProjectContext(other);
+  await settle();
+  expect(context.animation.previewFrameId.value).toBeNull();
+  expect(other.animation.previewFrameId.value).toBeNull();
+  setActiveProjectContext(context);
+  await settle();
+  const target = cells.shadowRoot!.querySelectorAll('button')[1];
+  target.dispatchEvent(new MouseEvent('mouseenter'));
+  expect(context.animation.previewFrameId.value).toBe(second.id);
+  timeline.remove();
+  expect(context.animation.previewFrameId.value).toBeNull();
 });

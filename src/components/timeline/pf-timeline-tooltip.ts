@@ -194,7 +194,13 @@ export class PFTimelineTooltip extends LitElement {
 
     // Position above the anchor by default
     let x = rect.left + rect.width / 2 - tooltipWidth / 2;
-    let y = rect.top - tooltipHeight - 8;
+    const owner = (this.anchorElement.getRootNode() as ShadowRoot).host;
+    const header =
+      owner?.localName === 'pf-timeline-frame-cells'
+        ? (owner.getRootNode() as ShadowRoot).host
+        : owner;
+    const top = this.metadataOnly && header ? header.getBoundingClientRect().top : rect.top;
+    let y = top - tooltipHeight - 8;
 
     // If would go off top, position below
     if (y < 8) {
