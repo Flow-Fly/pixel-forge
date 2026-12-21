@@ -126,13 +126,14 @@ export function updateCelIndexBuffer(
  * Called when palette colors change.
  */
 export function rebuildAllCelCanvases(cels: Map<string, Cel>, palette: string[]): void {
-  for (const [_key, cel] of cels) {
-    // Skip cels without index buffers (empty/linked cels sharing transparent canvas)
-    if (!cel.indexBuffer) continue;
-    // Skip text cels (they don't use indexed colors)
-    if (cel.textCelData) continue;
-    // Rebuild canvas from index buffer
+  const rebuilt = new Map<HTMLCanvasElement, Uint8Array>();
+  for (const cel of cels.values()) {
+    if (!cel.indexBuffer || cel.textCelData) continue;
+
+    // Linked cels share both objects. A different buffer still needs to repaint.
+    if (rebuilt.get(cel.canvas) === cel.indexBuffer) continue;
     rebuildCanvasFromIndices(cel.canvas, cel.indexBuffer, palette);
+    rebuilt.set(cel.canvas, cel.indexBuffer);
   }
 }
 
@@ -303,18 +304,7 @@ export function scanUsedColors(
   return usedColors;
 }
 
-function pixelToHex(data: Uint8ClampedArray, index: number): string {
-  const r = data[index];
-  const g = data[index + 1];
-  const b = data[index + 2];
-
-  return '#' +
-    r.toString(16).padStart(2, '0') +
-    g.toString(16).padStart(2, '0') +
-    b.toString(16).padStart(2, '0');
-}
-
-function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<string>): void {
+function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<number>): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -323,7 +313,7 @@ function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<string
 
   while (index < data.length) {
     if (data[index + 3] !== 0) {
-      usedColors.add(pixelToHex(data, index).toLowerCase());
+      usedColors.add((data[index] << 16) | (data[index + 1] << 8) | data[index + 2]);
     }
     index += 4;
   }
@@ -334,14 +324,21 @@ function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<string
  * Works correctly even when palette has changed since drawing was made.
  */
 export function scanUsedColorsFromCanvas(cels: Map<string, Cel>): Set<string> {
-  const usedColors = new Set<string>();
+  const usedColors = new Set<number>();
+  const scannedCanvases = new Set<HTMLCanvasElement>();
 
   for (const [_key, cel] of cels) {
     if (!cel.canvas) continue;
     if (cel.textCelData) continue;
 
+    if (scannedCanvases.has(cel.canvas)) continue;
+    scannedCanvases.add(cel.canvas);
     addOpaqueCanvasColors(cel.canvas, usedColors);
   }
 
-  return usedColors;
+  const hexColors = new Set<string>();
+  for (const rgb of usedColors) {
+    hexColors.add(`#${rgb.toString(16).padStart(6, '0')}`);
+  }
+  return hexColors;
 }
