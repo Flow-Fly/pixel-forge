@@ -1,164 +1,225 @@
-import type { Cel, CelLinkType, Frame, FrameTag } from '../types/animation';
+import type { Cel, Frame, FrameTag } from '../types/animation';
 import type { Layer } from '../types/layer';
-import type { ReferenceLayerData } from '../types/reference';
-import type {
-  ProjectCelFile,
-  ProjectCompatibilityDiagnostics,
-  ProjectFile,
-  ProjectFrameFile,
-  ProjectLayerFile,
-} from '../types/project';
+import type { ProjectCelFile, ProjectFrameFile, ProjectLayerFile, ProjectCompatibilityDiagnostics, ProjectFile } from '../types/project';
 import { loadImageDataToCanvas } from '../utils/canvas-binary';
-import { buildIndexBufferFromCanvas } from '../utils/indexed-color';
+import { buildIndexBufferFromCanvas, rebuildCanvasFromIndices } from '../utils/indexed-color';
+import { markRuntimeEmptyCanvas } from '../stores/animation/empty-cel';
+import { addCanvasRgbColors } from '../stores/animation/index-buffer';
+import { getCelKey } from '../stores/animation/types';
+import { createLocalPaletteLookup } from '../stores/palette/indexed-color';
 import { hasProjectImageData } from './project-data';
 
-type WritableSignal<T> = {
-  value: T;
+export interface PreparedProjectAnimation {
+  frames: Frame[];
+  cels: Map<string, Cel>;
+  currentFrameId: string;
+  fps: number;
+  tags: FrameTag[];
+}
+
+type RasterJob = { data: Uint8Array; canvas: HTMLCanvasElement };
+type PreparedProject = {
+  layers: Layer[];
+  animation: PreparedProjectAnimation;
+  indexOnlyCels: Cel[];
+  legacyCels: Cel[];
+  groups: Map<string, Cel[]>;
 };
 
-export type ProjectLoadStores = {
-  animation: {
-    frames: WritableSignal<Frame[]>;
-    cels: WritableSignal<Map<string, Cel>>;
-    currentFrameId: WritableSignal<string>;
-    fps: WritableSignal<number>;
-    tags: WritableSignal<FrameTag[]>;
-    addFrame: (
-      duplicate?: boolean,
-      sourceFrameId?: string,
-      frameId?: string,
-      applyLayerLinkPreference?: boolean,
-    ) => void;
-    deleteFrame: (frameId: string) => void;
-    getCelCanvas: (frameId: string, layerId: string) => HTMLCanvasElement | undefined;
-    getCelKey: (layerId: string, frameId: string) => string;
-    goToFrame: (frameId: string) => void;
-    isRuntimeEmptyCel: (cel: Cel) => boolean;
-    linkCels: (
-      celKeys: string[],
-      linkType: CelLinkType,
-      suppliedLinkedCelId?: string,
-    ) => string | null;
-    rebuildAllCelCanvases: () => void;
-    rebuildAllIndexBuffers: () => void;
-    setFrameDuration: (frameId: string, duration: number) => void;
-    setTextCelData: (
-      layerId: string,
-      frameId: string,
-      data: NonNullable<ProjectCelFile['textCelData']>
-    ) => void;
+export async function prepareProjectForLoad(file: ProjectFile, isDisposed: () => boolean): Promise<PreparedProject> {
+  const rasterJobs: RasterJob[] = [];
+  const prepared: PreparedProject = {
+    layers: [],
+    animation: {
+      frames: [], cels: new Map(),
+      currentFrameId: file.frames[file.animation.currentFrameIndex]?.id ?? file.frames[0]?.id ?? '',
+      fps: file.animation.fps, tags: file.tags ?? [],
+    },
+    indexOnlyCels: [], legacyCels: [], groups: new Map(),
   };
-  layers: {
-    layers: WritableSignal<Layer[]>;
-    addLayer: (name: string, width: number, height: number) => Layer;
-    addTextLayer: (
-      textData: NonNullable<ProjectLayerFile['textData']>,
-      name: string,
-      width: number,
-      height: number
-    ) => Layer;
-    addReferenceLayer: (
-      referenceData: NonNullable<ProjectLayerFile['referenceData']>,
-      name: string
-    ) => Layer;
-    removeLayer: (id: string) => void;
-    setActiveLayer: (id: string) => void;
-    updateLayer: (id: string, updates: Partial<Layer>) => void;
-  };
-  palette: {
-    findClosestColorIndex: (hex: string) => number;
-    getColorByIndex: (index: number) => string | null;
-    getColorIndex: (hex: string) => number;
-    getOrAddColor: (hex: string) => number;
-    refreshUsedColors: () => void;
-    setPalette: (colors: string[], preserveSelection?: boolean, entryIds?: string[]) => void;
-  };
-};
+  for (const source of file.layers) {
+    prepared.layers.push(prepareLayer(source, file, rasterJobs));
+    if (prepared.layers.length % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  const emptyCanvas = markRuntimeEmptyCanvas(createLoadCanvas(file));
+  for (const source of file.frames) {
+    await prepareFrame(source, file, emptyCanvas, prepared, rasterJobs, isDisposed);
+    if (prepared.animation.frames.length % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  await decodeRasters(rasterJobs, isDisposed);
+  return prepared;
+}
 
-type LinkedCelGroup = {
-  celKeys: string[];
-  linkType: CelLinkType;
-};
+function prepareLayer(source: ProjectLayerFile, file: ProjectFile, rasterJobs: RasterJob[]): Layer {
+  const layer: Layer = {
+    id: source.id, name: source.name, type: source.type,
+    visible: source.visible, locked: source.locked, opacity: source.opacity,
+    blendMode: source.blendMode || 'normal', parentId: source.parentId,
+    continuous: source.continuous || false,
+  };
+  if (source.type === 'text') layer.textData = source.textData;
+  if (source.type === 'reference') {
+    layer.referenceData = source.referenceData
+      ? { ...source.referenceData, position: source.referenceData.position ?? 'below' }
+      : { bytes: new Uint8Array(0), mimeType: 'application/octet-stream', x: 0, y: 0, scale: 1, position: 'below' };
+  } else if (source.type !== 'group') {
+    layer.canvas = createLoadCanvas(file);
+    if (hasProjectImageData(source.data)) rasterJobs.push({ data: source.data, canvas: layer.canvas });
+  }
+  return layer;
+}
+
+async function prepareFrame(
+  source: ProjectFrameFile, file: ProjectFile, emptyCanvas: HTMLCanvasElement,
+  prepared: PreparedProject, rasterJobs: RasterJob[], isDisposed: () => boolean,
+): Promise<void> {
+  const { frames, cels } = prepared.animation;
+  frames.push({ id: source.id, order: frames.length, duration: source.duration });
+  const storedByLayer = new Map(source.cels.map(cel => [cel.layerId, cel]));
+  let count = 0;
+  for (const layer of prepared.layers) {
+    if (layer.type === 'reference') continue;
+    cels.set(getCelKey(layer.id, source.id), {
+      id: storedByLayer.get(layer.id)?.id ?? crypto.randomUUID(),
+      layerId: layer.id, frameId: source.id, canvas: emptyCanvas,
+    });
+    if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  for (const stored of source.cels) {
+    const cel = cels.get(getCelKey(stored.layerId, source.id));
+    if (cel) prepareStoredCel(stored, cel, file, prepared, rasterJobs);
+    if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+}
+
+function prepareStoredCel(
+  stored: ProjectCelFile, cel: Cel, file: ProjectFile,
+  prepared: PreparedProject, rasterJobs: RasterJob[],
+): void {
+  cel.id = stored.id;
+  cel.opacity = stored.opacity;
+  const hasImage = hasProjectImageData(stored.data);
+  if (hasImage || stored.indexData?.length || stored.linkedCelId || stored.textCelData) {
+    cel.canvas = createLoadCanvas(file);
+  }
+  if (hasImage) rasterJobs.push({ data: stored.data, canvas: cel.canvas });
+  prepareCelIndices(stored, cel, hasImage, file.palette === undefined, prepared);
+  if (stored.textCelData) cel.textCelData = { ...stored.textCelData };
+  trackPreparedLink(stored, cel, prepared.groups);
+}
+
+function prepareCelIndices(stored: ProjectCelFile, cel: Cel, hasImage: boolean, deriveLegacy: boolean, prepared: PreparedProject): void {
+  if (stored.indexData) {
+    cel.indexBuffer = new Uint8Array(stored.indexData);
+    if (!hasImage && !stored.textCelData) prepared.indexOnlyCels.push(cel);
+  } else if (hasImage && deriveLegacy) {
+    prepared.legacyCels.push(cel);
+  }
+}
+
+function trackPreparedLink(stored: ProjectCelFile, cel: Cel, groups: Map<string, Cel[]>): void {
+  if (!stored.linkedCelId) return;
+  cel.linkedCelId = stored.linkedCelId;
+  cel.linkType = stored.linkType ?? 'soft';
+  const members = groups.get(stored.linkedCelId) ?? [];
+  members.push(cel);
+  groups.set(stored.linkedCelId, members);
+}
+
+async function decodeRasters(rasterJobs: RasterJob[], isDisposed: () => boolean): Promise<void> {
+  for (let offset = 0; offset < rasterJobs.length; offset += 8) {
+    if (isDisposed()) throw new Error('Project was disposed during load');
+    const results = await Promise.allSettled(rasterJobs.slice(offset, offset + 8).map(job =>
+      loadImageDataToCanvas(job.data, job.canvas)
+    ));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+    if (offset + 8 < rasterJobs.length) await yieldProjectLoad(isDisposed);
+  }
+}
+
+export async function finishPreparedProject(
+  prepared: PreparedProject, colors: string[], isDisposed: () => boolean,
+): Promise<Set<string>> {
+  await restorePreparedIndices(prepared, colors, isDisposed);
+  await restorePreparedLinks(prepared.groups, isDisposed);
+  const usedColors = await scanPreparedColors(prepared.animation.cels, isDisposed);
+  if (isDisposed()) throw new Error('Project was disposed during load');
+  return usedColors;
+}
+
+async function restorePreparedIndices(prepared: PreparedProject, colors: string[], isDisposed: () => boolean): Promise<void> {
+  const palette = createLocalPaletteLookup(colors);
+  let count = 0;
+  for (const cel of prepared.legacyCels) {
+    cel.indexBuffer = buildIndexBufferFromCanvas(cel.canvas, palette, true);
+    if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  for (const cel of prepared.indexOnlyCels) {
+    if (!cel.canvas.getContext('2d')) throw new Error('Unable to restore indexed project canvas');
+    rebuildCanvasFromIndices(cel.canvas, cel.indexBuffer!, colors);
+    if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+}
+
+async function restorePreparedLinks(groups: Map<string, Cel[]>, isDisposed: () => boolean): Promise<void> {
+  let count = 0;
+  for (const members of groups.values()) {
+    const source = members[0];
+    for (const cel of members) {
+      cel.canvas = source.canvas;
+      cel.indexBuffer = source.indexBuffer;
+      cel.linkType = source.linkType;
+      if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+    }
+  }
+}
+
+async function scanPreparedColors(cels: Map<string, Cel>, isDisposed: () => boolean): Promise<Set<string>> {
+  const colors = new Set<number>();
+  const scanned = new Set<HTMLCanvasElement>();
+  let count = 0;
+  for (const cel of cels.values()) {
+    if (!cel.textCelData && !scanned.has(cel.canvas)) {
+      scanned.add(cel.canvas);
+      addCanvasRgbColors(cel.canvas, colors);
+    }
+    if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  const usedColors = new Set<string>();
+  for (const color of colors) {
+    usedColors.add(`#${color.toString(16).padStart(6, '0')}`);
+    if (++count % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  return usedColors;
+}
+
+async function yieldProjectLoad(isDisposed: () => boolean): Promise<void> {
+  // MessageChannel yields to browser tasks without hidden-tab timer throttling.
+  await new Promise<void>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+  if (isDisposed()) throw new Error('Project was disposed during load');
+}
+
+function createLoadCanvas(file: ProjectFile): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = file.width;
+  canvas.height = file.height;
+  const context = canvas.getContext('2d', { alpha: true, willReadFrequently: true });
+  if (context) context.imageSmoothingEnabled = false;
+  return canvas;
+}
 
 const COMPATIBILITY_WARNING_LAYER_LIMIT = 3;
 const COMPATIBILITY_WARNING_LAYER_ID_LIMIT = 40;
 const COMPATIBILITY_WARNING_MESSAGE_LIMIT = 240;
-
-export function restoreProjectPaletteForLoad(stores: ProjectLoadStores, file: ProjectFile): void {
-  const { palette } = stores;
-
-  if (file.palette === undefined) return;
-
-  palette.setPalette(
-    file.palette,
-    false,
-    file.paletteEntries?.map((entry) => entry.id)
-  );
-}
-
-export async function hydrateProjectLayers(
-  stores: ProjectLoadStores,
-  file: ProjectFile
-): Promise<void> {
-  clearLoadedLayers(stores);
-
-  for (const layerFile of file.layers) {
-    await hydrateProjectLayer(stores, layerFile, file.width, file.height);
-  }
-}
-
-export async function hydrateProjectFrames(
-  stores: ProjectLoadStores,
-  file: ProjectFile
-): Promise<void> {
-  const placeholderFrameId = prepareFramesForLoad(
-    stores,
-    new Set(file.frames.map((frame) => frame.id))
-  );
-  const linkedCelGroups = new Map<string, LinkedCelGroup>();
-
-  for (const frameFile of file.frames) {
-    const frame = addLoadedFrame(stores, frameFile);
-    await hydrateFrameCels(stores, frameFile, frame.id, file, linkedCelGroups);
-  }
-
-  restoreLinkedCelGroups(stores, linkedCelGroups);
-  stores.animation.rebuildAllCelCanvases();
-  deletePlaceholderFrame(stores, placeholderFrameId);
-  stores.animation.frames.value = stores.animation.frames.value.map((frame, index) => ({
-    ...frame,
-    order: index,
-  }));
-}
-
-export function restoreProjectAnimationState(stores: ProjectLoadStores, file: ProjectFile): void {
-  const { animation } = stores;
-
-  animation.fps.value = file.animation.fps;
-
-  const targetFrame = animation.frames.value[file.animation.currentFrameIndex];
-  if (targetFrame) {
-    animation.goToFrame(targetFrame.id);
-  }
-}
-
-export function restoreProjectFrameTags(stores: ProjectLoadStores, file: ProjectFile): void {
-  stores.animation.tags.value = file.tags && Array.isArray(file.tags) ? file.tags : [];
-}
-
-export function refreshProjectPaletteAfterLoad(stores: ProjectLoadStores): void {
-  const { palette } = stores;
-
-  palette.refreshUsedColors();
-}
-
-export function selectFirstLoadedLayer(stores: ProjectLoadStores): void {
-  const { layers: layerStore } = stores;
-  const layers = layerStore.layers.value;
-  if (layers.length > 0) {
-    layerStore.setActiveLayer(layers[0].id);
-  }
-}
 
 export function dispatchProjectCompatibilityWarning(
   diagnostics: ProjectCompatibilityDiagnostics
@@ -206,309 +267,4 @@ function limitCompatibilityWarningLayerId(layerId: string): string {
 function limitCompatibilityWarningMessage(message: string): string {
   if (message.length <= COMPATIBILITY_WARNING_MESSAGE_LIMIT) return message;
   return `${message.slice(0, COMPATIBILITY_WARNING_MESSAGE_LIMIT - 1)}…`;
-}
-
-function clearLoadedLayers(stores: ProjectLoadStores): void {
-  const { layers } = stores;
-
-  while (layers.layers.value.length > 0) {
-    layers.removeLayer(layers.layers.value[0].id);
-  }
-}
-
-async function hydrateProjectLayer(
-  stores: ProjectLoadStores,
-  layerFile: ProjectLayerFile,
-  width: number,
-  height: number
-): Promise<void> {
-  const { layers } = stores;
-  const layerType = layerFile.type;
-  const layer = createLoadedLayer(stores, layerFile, layerType, width, height);
-
-  layers.updateLayer(layer.id, {
-    id: layerFile.id,
-    type: layerType,
-    visible: layerFile.visible,
-    locked: layerFile.locked,
-    opacity: layerFile.opacity,
-    blendMode: layerFile.blendMode || 'normal',
-    continuous: layerFile.continuous || false,
-    parentId: layerFile.parentId,
-    ...(layerType === 'group' && { canvas: undefined }),
-  });
-
-  const restored = layers.layers.value.find((x) => x.id === layerFile.id);
-  if (restored && hasProjectImageData(layerFile.data) && restored.canvas) {
-    await loadImageDataToCanvas(layerFile.data, restored.canvas);
-  }
-}
-
-function createLoadedLayer(
-  stores: ProjectLoadStores,
-  layerFile: ProjectLayerFile,
-  layerType: Layer['type'],
-  width: number,
-  height: number
-): Layer {
-  const { layers } = stores;
-
-  if (layerType === 'text' && layerFile.textData) {
-    return layers.addTextLayer(layerFile.textData, layerFile.name, width, height);
-  }
-
-  if (layerType === 'reference') {
-    return layers.addReferenceLayer(
-      getReferenceDataForLoad(layerFile.referenceData),
-      layerFile.name
-    );
-  }
-
-  return layers.addLayer(layerFile.name, width, height);
-}
-
-function getReferenceDataForLoad(
-  referenceData: ProjectLayerFile['referenceData']
-): ReferenceLayerData {
-  if (!referenceData) return createEmptyReferenceData();
-
-  return {
-    ...referenceData,
-    position: referenceData.position ?? 'below',
-  };
-}
-
-function createEmptyReferenceData(): ReferenceLayerData {
-  return {
-    bytes: new Uint8Array(0),
-    mimeType: 'application/octet-stream',
-    x: 0,
-    y: 0,
-    scale: 1,
-    position: 'below',
-  };
-}
-
-function prepareFramesForLoad(
-  stores: ProjectLoadStores,
-  reservedFrameIds: ReadonlySet<string>
-): string | undefined {
-  const { animation } = stores;
-
-  while (animation.frames.value.length > 1) {
-    animation.deleteFrame(animation.frames.value[0].id);
-  }
-
-  const placeholder = animation.frames.value[0];
-  if (!placeholder) return undefined;
-  if (!reservedFrameIds.has(placeholder.id)) return placeholder.id;
-
-  let temporaryId = `placeholder-${crypto.randomUUID()}`;
-  while (reservedFrameIds.has(temporaryId)) {
-    temporaryId = `placeholder-${crypto.randomUUID()}`;
-  }
-
-  const frames = animation.frames.value.map((frame) =>
-    frame.id === placeholder.id ? { ...frame, id: temporaryId } : frame
-  );
-  animation.frames.value = frames;
-  if (animation.currentFrameId.value === placeholder.id) {
-    animation.currentFrameId.value = temporaryId;
-  }
-
-  const cels = new Map(animation.cels.value);
-  for (const [celKey, cel] of cels) {
-    if (cel.frameId !== placeholder.id) continue;
-    const replacementKey = animation.getCelKey(cel.layerId, temporaryId);
-    cels.delete(celKey);
-    cels.set(replacementKey, { ...cel, frameId: temporaryId });
-  }
-  animation.cels.value = cels;
-  return temporaryId;
-}
-
-function addLoadedFrame(stores: ProjectLoadStores, frameFile: ProjectFrameFile): Frame {
-  const { animation } = stores;
-
-  // Loaded cels restore their persisted link groups after every frame exists.
-  // The layer preference applies only to future user-created cels.
-  animation.addFrame(false, undefined, frameFile.id, false);
-  const frame = animation.frames.value[animation.frames.value.length - 1];
-  animation.setFrameDuration(frame.id, frameFile.duration);
-  return frame;
-}
-
-async function hydrateFrameCels(
-  stores: ProjectLoadStores,
-  frameFile: ProjectFrameFile,
-  frameId: string,
-  file: ProjectFile,
-  linkedCelGroups: Map<string, LinkedCelGroup>
-): Promise<void> {
-  const { animation } = stores;
-
-  for (const celFile of frameFile.cels) {
-    const celKey = animation.getCelKey(celFile.layerId, frameId);
-
-    giveSharedTransparentCelOwnCanvas(stores, celKey, celFile, file);
-    await hydrateCelImage(stores, celKey, frameId, celFile, file);
-    restoreTextCelData(stores, frameId, celFile);
-    trackLinkedCelGroup(celKey, celFile, linkedCelGroups);
-  }
-}
-
-function giveSharedTransparentCelOwnCanvas(
-  stores: ProjectLoadStores,
-  celKey: string,
-  celFile: ProjectCelFile,
-  file: ProjectFile
-): void {
-  const { animation } = stores;
-  const cel = animation.cels.value.get(celKey);
-  if (
-    !cel ||
-    !animation.isRuntimeEmptyCel(cel) ||
-    (!hasProjectImageData(celFile.data) &&
-      !(celFile.indexData && celFile.indexData.length > 0) &&
-      !celFile.linkedCelId &&
-      !celFile.textCelData)
-  ) {
-    return;
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = file.width;
-  canvas.height = file.height;
-  const ctx = canvas.getContext('2d', {
-    alpha: true,
-    willReadFrequently: true,
-  });
-  if (ctx) ctx.imageSmoothingEnabled = false;
-
-  const cels = new Map(animation.cels.value);
-  cels.set(celKey, {
-    ...cel,
-    canvas,
-    linkedCelId: undefined,
-    linkType: undefined,
-  });
-  animation.cels.value = cels;
-}
-
-async function hydrateCelImage(
-  stores: ProjectLoadStores,
-  celKey: string,
-  frameId: string,
-  celFile: ProjectCelFile,
-  file: ProjectFile
-): Promise<void> {
-  const canvas = stores.animation.getCelCanvas(frameId, celFile.layerId);
-  if (canvas && hasProjectImageData(celFile.data)) {
-    await loadImageDataToCanvas(celFile.data, canvas);
-  }
-
-  restoreCelIndexBuffer(stores, celKey, celFile, canvas, file);
-}
-
-function restoreCelIndexBuffer(
-  stores: ProjectLoadStores,
-  celKey: string,
-  celFile: ProjectCelFile,
-  canvas: HTMLCanvasElement | undefined,
-  file: ProjectFile
-): void {
-  const { animation } = stores;
-  const cel = animation.cels.value.get(celKey);
-  if (!cel) return;
-
-  const cels = new Map(animation.cels.value);
-  const restoredCel = {
-    ...cel,
-    id: celFile.id,
-    opacity: celFile.opacity,
-  };
-  cels.set(celKey, restoredCel);
-
-  if (celFile.indexData && Array.isArray(celFile.indexData)) {
-    cels.set(celKey, {
-      ...restoredCel,
-      indexBuffer: new Uint8Array(celFile.indexData),
-    });
-  } else if (canvas && hasProjectImageData(celFile.data) && !file.palette) {
-    cels.set(celKey, {
-      ...restoredCel,
-      indexBuffer: buildIndexBufferFromCanvas(canvas, stores.palette, true),
-    });
-  }
-
-  animation.cels.value = cels;
-}
-
-function restoreTextCelData(
-  stores: ProjectLoadStores,
-  frameId: string,
-  celFile: ProjectCelFile
-): void {
-  if (celFile.textCelData) {
-    stores.animation.setTextCelData(celFile.layerId, frameId, celFile.textCelData);
-  }
-}
-
-function trackLinkedCelGroup(
-  celKey: string,
-  celFile: ProjectCelFile,
-  linkedCelGroups: Map<string, LinkedCelGroup>
-): void {
-  if (!celFile.linkedCelId) return;
-
-  if (!linkedCelGroups.has(celFile.linkedCelId)) {
-    linkedCelGroups.set(celFile.linkedCelId, {
-      celKeys: [],
-      linkType: celFile.linkType ?? 'soft',
-    });
-  }
-
-  linkedCelGroups.get(celFile.linkedCelId)!.celKeys.push(celKey);
-}
-
-function restoreLinkedCelGroups(
-  stores: ProjectLoadStores,
-  linkedCelGroups: Map<string, LinkedCelGroup>
-): void {
-  for (const [linkedCelId, { celKeys, linkType }] of linkedCelGroups) {
-    if (celKeys.length >= 2) {
-      stores.animation.linkCels(celKeys, linkType, linkedCelId);
-      continue;
-    }
-
-    if (celKeys.length === 1) {
-      restoreOrphanedLinkedCel(stores, celKeys[0], linkedCelId, linkType);
-    }
-  }
-}
-
-function restoreOrphanedLinkedCel(
-  stores: ProjectLoadStores,
-  celKey: string,
-  linkedCelId: string,
-  linkType: CelLinkType
-): void {
-  const { animation } = stores;
-  const cels = new Map(animation.cels.value);
-  const cel = cels.get(celKey);
-  if (!cel) return;
-
-  cels.set(celKey, { ...cel, linkedCelId, linkType });
-  animation.cels.value = cels;
-}
-
-function deletePlaceholderFrame(
-  stores: ProjectLoadStores,
-  placeholderFrameId: string | undefined
-): void {
-  const { animation } = stores;
-
-  if (placeholderFrameId && animation.frames.value.length > 1) {
-    animation.deleteFrame(placeholderFrameId);
-  }
 }

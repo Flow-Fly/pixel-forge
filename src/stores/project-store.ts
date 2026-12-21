@@ -10,19 +10,12 @@ import {
 } from '../services/export-composition';
 import { DEFAULT_PROJECT_NAME, DEFAULT_PROJECT_PALETTE_ID } from '../services/project-defaults';
 import { buildIndexBufferFromCanvas } from '../utils/indexed-color';
-import { buildColorMaps, getColorIndex, getColorByIndex, findClosestColorIndex } from './palette/indexed-color';
-import { MAX_PALETTE_SIZE } from './palette/types';
+import { createLocalPaletteLookup } from './palette/indexed-color';
 import { canvasToPngBytes } from '../utils/canvas-binary';
 import {
   dispatchProjectCompatibilityWarning,
-  hydrateProjectFrames,
-  hydrateProjectLayers,
-  refreshProjectPaletteAfterLoad,
-  restoreProjectAnimationState,
-  restoreProjectFrameTags,
-  restoreProjectPaletteForLoad,
-  selectFirstLoadedLayer,
-  type ProjectLoadStores,
+  prepareProjectForLoad,
+  finishPreparedProject,
 } from '../serialization/project-load';
 import {
   PROJECT_VERSION,
@@ -169,27 +162,14 @@ function captureSnapshotCels(
   paletteEntries: NonNullable<ProjectFile['paletteEntries']>,
 ): Map<string, Cel> {
   const colors = paletteEntries.map((entry) => entry.color);
-  const { colorToIndex } = buildColorMaps(colors);
   const entryIds = new Set(paletteEntries.map((entry) => entry.id));
-  const palette = {
-    getColorIndex: (color: string) => getColorIndex(color, colorToIndex),
-    getColorByIndex: (index: number) => getColorByIndex(index, colors),
-    findClosestColorIndex: (color: string) => findClosestColorIndex(color, colors),
-    getOrAddColor: (color: string) => {
-      const existing = getColorIndex(color, colorToIndex);
-      if (existing) return existing;
-      if (colors.length >= MAX_PALETTE_SIZE) return findClosestColorIndex(color, colors);
-
-      // Repeated captures must have the same digest, including newly discovered colors.
-      let id = `snapshot-palette-${color.slice(1)}`;
-      while (entryIds.has(id)) id += '-copy';
-      entryIds.add(id);
-      paletteEntries.push({ id, color });
-      colors.push(color);
-      colorToIndex.set(color, colors.length);
-      return colors.length;
-    },
-  };
+  const palette = createLocalPaletteLookup(colors, color => {
+    // Repeated captures must have the same digest, including newly discovered colors.
+    let id = `snapshot-palette-${color.slice(1)}`;
+    while (entryIds.has(id)) id += '-copy';
+    entryIds.add(id);
+    paletteEntries.push({ id, color });
+  });
   const rasters = new Map<HTMLCanvasElement, { canvas: HTMLCanvasElement; indexBuffer: Uint8Array }>();
   const snapshot = new Map<string, Cel>();
   for (const [key, cel] of cels) {
@@ -231,7 +211,6 @@ class ProjectStore {
   private readonly history: ProjectHistoryStore;
   private readonly guidedDrawing: ProjectGuidedDrawingStore;
   private readonly layers: ProjectLayerStore;
-  private readonly loadStores: ProjectLoadStores;
   private readonly palette: ProjectPaletteStore;
   private readonly refs: StoreRefs;
   private readonly selection: ProjectSelectionStore;
@@ -248,11 +227,6 @@ class ProjectStore {
     this.palette = dependencies.palette;
     this.refs = dependencies.refs;
     this.selection = dependencies.selection;
-    this.loadStores = {
-      animation: this.animation,
-      layers: this.layers,
-      palette: this.palette,
-    };
     this.refs.registerCanvasSizeSource(this);
   }
 
@@ -501,24 +475,25 @@ class ProjectStore {
         .map((layer) => [layer.id, new Uint8Array(layer.data)])
     );
 
-    // Clear onion skin cache (old project's cels are no longer valid)
+    const disposalVersion = this.animation.disposalVersion;
+    const isDisposed = () => this.animation.disposalVersion !== disposalVersion;
+    const prepared = await prepareProjectForLoad(file, isDisposed);
+    const colors = [...(file.palette ?? this.palette.mainColors.value)];
+    const usedColors = await finishPreparedProject(prepared, colors, isDisposed);
+    if (file.palette !== undefined) {
+      this.palette.restorePaletteForLoad(file.palette, file.paletteEntries?.map(entry => entry.id));
+    } else {
+      for (const color of colors) this.palette.getOrAddColor(color);
+    }
     onionSkinCache.clear();
-    // Loading replaces the whole drawing. Drop outgoing cels before palette
-    // restoration can rebuild or remap canvases that no longer belong here.
-    this.animation.cels.value = new Map();
-
     this.setSize(file.width, file.height);
     this.resetRevision();
     this.name.value = file.name || DEFAULT_PROJECT_NAME;
     this.guidedDrawing.load(file.guidedDrawing);
-
-    restoreProjectPaletteForLoad(this.loadStores, file);
-    await hydrateProjectLayers(this.loadStores, file);
-    await hydrateProjectFrames(this.loadStores, file);
-    restoreProjectAnimationState(this.loadStores, file);
-    restoreProjectFrameTags(this.loadStores, file);
-    refreshProjectPaletteAfterLoad(this.loadStores);
-    selectFirstLoadedLayer(this.loadStores);
+    this.layers.layers.value = prepared.layers;
+    this.animation.commitProjectLoad(prepared.animation);
+    this.palette.restoreUsedColorsForLoad(usedColors);
+    if (prepared.layers[0]) this.layers.setActiveLayer(prepared.layers[0].id);
     this.loadedGroupLayerData = loadedGroupLayerData;
     this.resetProjectLocalState();
     if (options.preserveRevision !== undefined) {

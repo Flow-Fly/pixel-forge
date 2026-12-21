@@ -27,8 +27,17 @@ export async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to load image'));
+    img.onload = () => {
+      img.onload = null;
+      img.onerror = null;
+      resolve(img);
+    };
+    img.onerror = () => {
+      img.onload = null;
+      img.onerror = null;
+      img.removeAttribute('src');
+      reject(new Error('Failed to load image'));
+    };
     img.src = src;
   });
 }
@@ -41,14 +50,18 @@ export async function loadImageDataToCanvas(
   canvas: HTMLCanvasElement
 ): Promise<void> {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) throw new Error('Unable to decode project canvas');
 
   const blob = new Blob([data as BlobPart], { type: 'image/png' });
   const url = URL.createObjectURL(blob);
   try {
     const img = await loadImage(url);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0);
+    try {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+    } finally {
+      img.removeAttribute('src');
+    }
   } finally {
     URL.revokeObjectURL(url);
   }

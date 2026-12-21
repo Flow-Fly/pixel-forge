@@ -314,6 +314,17 @@ function pixelToHex(data: Uint8ClampedArray, index: number): string {
     b.toString(16).padStart(2, '0');
 }
 
+export function addCanvasRgbColors(canvas: HTMLCanvasElement, colors: Set<number>): void {
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    if (pixels[offset + 3] !== 0) {
+      colors.add((pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2]);
+    }
+  }
+}
+
 function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<string>): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;

@@ -5,6 +5,7 @@
  * Index 0 is reserved for transparent, palette colors start at index 1.
  */
 
+import { MAX_PALETTE_SIZE } from './types';
 import { normalizeHex, hexToRgb, rgbToHsl, hslDistance } from './color-utils';
 
 /**
@@ -90,4 +91,23 @@ export function getColorByIndex(
   }
 
   return null;
+}
+
+/** Local palette lookup for preparation that must not publish store changes. */
+export function createLocalPaletteLookup(colors: string[], onColorAdded?: (color: string) => void) {
+  const { colorToIndex } = buildColorMaps(colors);
+  return {
+    getColorIndex: (color: string) => getColorIndex(color, colorToIndex),
+    getColorByIndex: (index: number) => getColorByIndex(index, colors),
+    findClosestColorIndex: (color: string) => findClosestColorIndex(color, colors),
+    getOrAddColor: (color: string) => {
+      const existing = getColorIndex(color, colorToIndex);
+      if (existing) return existing;
+      if (colors.length >= MAX_PALETTE_SIZE) return findClosestColorIndex(color, colors);
+      onColorAdded?.(color);
+      colors.push(color);
+      colorToIndex.set(color, colors.length);
+      return colors.length;
+    },
+  };
 }

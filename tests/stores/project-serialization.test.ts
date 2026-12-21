@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -40,6 +40,7 @@ vi.mock('../../src/utils/canvas-binary', () => ({
   }),
 }));
 
+import { effect } from '../../src/core/signal';
 import { projectStore } from '../../src/stores/project';
 import { layerStore } from '../../src/stores/layers';
 import { animationStore } from '../../src/stores/animation';
@@ -195,6 +196,9 @@ function mockCanvasCloning() {
     function (this: HTMLCanvasElement) {
       return {
         imageSmoothingEnabled: false,
+        clearRect: vi.fn(),
+        putImageData: vi.fn(),
+        createImageData: vi.fn((width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) })),
         drawImage: vi.fn((source: HTMLCanvasElement) => {
           const sourceBytes = canvasBytes.get(source);
           if (sourceBytes) canvasBytes.set(this, new Uint8Array(sourceBytes));
@@ -210,12 +214,10 @@ async function unlinkAndReload({
   layerId,
   middleFrameId,
 }: LinkedCelPersistenceFixture): Promise<[ProjectFile, ProjectFile]> {
-  const drawing = mockCanvasCloning();
   const result = await executeTimelineProjectState(
     context,
     createCelUnlinkRequest(context, layerId, middleFrameId)
   );
-  drawing.mockRestore();
   expect(result.ok).toBe(true);
 
   const saved = await context.project.saveProject();
@@ -253,7 +255,9 @@ function expectLinkedCelCanvasBytes(file: ProjectFile, layerId: string): void {
 }
 
 describe('project save -> load -> save round-trip (structural)', () => {
+  afterEach(() => vi.restoreAllMocks());
   beforeEach(async () => {
+    mockCanvasCloning();
     vi.useFakeTimers(); // keeps auto-save + deferred resetView from firing
     await projectStore.newProject(16, 12);
     vi.useRealTimers();
@@ -287,6 +291,146 @@ describe('project save -> load -> save round-trip (structural)', () => {
 
     return await projectStore.saveProject();
   }
+
+  it('publishes only the initial and complete collections during a long load', async () => {
+    const saved = await buildSampleProject();
+    saved.frames = Array.from({ length: 60 }, (_, order) => ({
+      ...saved.frames[0], id: `loaded-${order}`, order,
+      cels: saved.frames[0].cels.map((cel, index) => ({ ...cel, id: `cel-${order}-${index}` })),
+    }));
+    const sizes: number[][] = [];
+    const stop = effect(() => {
+      sizes.push([animationStore.frames.value.length, animationStore.cels.value.size]);
+    });
+    const initial = sizes[0];
+    try {
+      await projectStore.loadProject(saved);
+      await Promise.resolve();
+      expect(sizes).toEqual([initial, [60, 60 * saved.layers.length]]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('preserves the outgoing project when raster preparation fails', async () => {
+    const saved = await buildSampleProject();
+    const frames = animationStore.frames.value;
+    const cels = animationStore.cels.value;
+    const layers = layerStore.layers.value;
+    const colors = [...paletteStore.mainColors.value];
+    const success = vi.fn();
+    window.addEventListener('project-loaded', success);
+    mockedLoadImageDataToCanvas.mockRejectedValueOnce(new Error('Invalid PNG'));
+    try {
+      await expect(projectStore.loadProject(saved)).rejects.toThrow('Invalid PNG');
+      expect(animationStore.frames.value).toBe(frames);
+      expect(animationStore.cels.value).toBe(cels);
+      expect(layerStore.layers.value).toBe(layers);
+      expect(paletteStore.mainColors.value).toEqual(colors);
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('project-loaded', success);
+    }
+  });
+
+  it('rejects unavailable index-only canvas restoration without changing the outgoing collections', async () => {
+    const saved = await buildSampleProject();
+    const frames = animationStore.frames.value;
+    const cels = animationStore.cels.value;
+    const colors = [...paletteStore.mainColors.value];
+    saved.frames[0].cels[0].data = new Uint8Array();
+    saved.frames[0].cels[0].indexData = Array(saved.width * saved.height).fill(1);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    await expect(projectStore.loadProject(saved)).rejects.toThrow('Unable to restore indexed project canvas');
+    expect(animationStore.frames.value).toBe(frames);
+    expect(animationStore.cels.value).toBe(cels);
+    expect(paletteStore.mainColors.value).toEqual(colors);
+  });
+
+  it('decodes eight rasters concurrently and settles in-flight work before rejecting', async () => {
+    const saved = await buildSampleProject();
+    const original = animationStore.cels.value;
+    const pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    mockedLoadImageDataToCanvas.mockImplementation(() => new Promise<void>((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }));
+    saved.frames = Array.from({ length: 60 }, (_, order) => ({
+      ...saved.frames[0], id: `pooled-${order}`, order,
+      cels: saved.frames[0].cels.map((cel, index) => ({ ...cel, id: `pool-cel-${order}-${index}` })),
+    }));
+    let settled = false;
+    const loading = projectStore.loadProject(saved).finally(() => { settled = true; });
+    const rejected = expect(loading).rejects.toThrow('decode failure');
+    try {
+      // Allow load-local preparation to yield before the pool starts.
+      while (pending.length === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      expect(pending).toHaveLength(8);
+      pending[0].reject(new Error('decode failure'));
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      for (const job of pending.slice(1).reverse()) job.resolve();
+      await rejected;
+      expect(pending).toHaveLength(8);
+      expect(animationStore.cels.value).toBe(original);
+    } finally {
+      for (const job of pending) job.resolve();
+      mockedLoadImageDataToCanvas.mockImplementation(async (data, canvas) => {
+        canvasBytes.set(canvas, new Uint8Array(data));
+      });
+    }
+  });
+
+  it.each([false, true])('preserves ordering with reversed decode completion (late failure: %s)', async (failLate) => {
+    const saved = await buildSampleProject();
+    saved.layers = [saved.layers[0]];
+    saved.layers[0].data = new Uint8Array();
+    saved.frames = Array.from({ length: 24 }, (_, order) => ({
+      id: `ordered-${order}`, order, duration: 100 + order,
+      cels: [{ id: `ordered-cel-${order}`, layerId: saved.layers[0].id, opacity: 100, data: new Uint8Array([order + 1]) }],
+    }));
+    const original = animationStore.cels.value;
+    let started = 0;
+    let active = 0;
+    let peak = 0;
+    let batch: Array<() => void> = [];
+    mockedLoadImageDataToCanvas.mockImplementation((data, canvas) => new Promise<void>((resolve, reject) => {
+      const ordinal = ++started;
+      peak = Math.max(peak, ++active);
+      batch.push(() => {
+        --active;
+        if (failLate && ordinal === 16) reject(new Error('late decode failure'));
+        else {
+          canvasBytes.set(canvas, new Uint8Array(data));
+          resolve();
+        }
+      });
+      if (batch.length === 8) {
+        const complete = batch;
+        batch = [];
+        queueMicrotask(() => { for (const job of complete.reverse()) job(); });
+      }
+    }));
+    try {
+      const loading = projectStore.loadProject(saved);
+      if (failLate) {
+        await expect(loading).rejects.toThrow('late decode failure');
+        expect(started).toBe(16);
+        expect(animationStore.cels.value).toBe(original);
+      } else {
+        await loading;
+        expect(animationStore.frames.value.map(frame => frame.id)).toEqual(saved.frames.map(frame => frame.id));
+        expect([...animationStore.cels.value.values()].map(cel => [...canvasBytes.get(cel.canvas)!])).toEqual(
+          saved.frames.map((_, index) => [index + 1]),
+        );
+      }
+      expect(active).toBe(0);
+      expect(peak).toBe(8);
+    } finally {
+      mockedLoadImageDataToCanvas.mockImplementation(async (data, canvas) => {
+        canvasBytes.set(canvas, new Uint8Array(data));
+      });
+    }
+  });
 
   it('preserves project metadata, layers, frames, palette, and tags', async () => {
     const saved = await buildSampleProject();
@@ -661,13 +805,11 @@ describe('project save -> load -> save round-trip (structural)', () => {
 
     const remainingSharedFrame = fixture.context.animation.frames.value[0];
     if (!remainingSharedFrame) throw new Error('Expected a remaining shared frame');
-    const drawing = mockCanvasCloning();
-    const result = await executeTimelineProjectState(
+      const result = await executeTimelineProjectState(
       fixture.context,
       createCelUnlinkRequest(fixture.context, fixture.layerId, remainingSharedFrame.id),
     );
-    drawing.mockRestore();
-    expect(result.ok).toBe(true);
+      expect(result.ok).toBe(true);
     fixture.context.dispose();
   });
 
