@@ -319,7 +319,16 @@ export class PFTimeline extends BaseComponent {
             ↓
           </button>
         </div>
-        <div class="header-frames">
+        <div class="header-frames" @scroll=${() => {
+          if (this.scrollContainer) this.scrollContainer.scrollLeft = this.headerFrames.scrollLeft;
+        }} @frame-focus-scroll=${(event: CustomEvent<{ column: number }>) => {
+          const left = event.detail.column * 32;
+          const viewport = this.headerFrames;
+          if (left < viewport.scrollLeft) this.scrollContainer.scrollLeft = left;
+          else if (left + 32 > viewport.scrollLeft + viewport.clientWidth)
+            this.scrollContainer.scrollLeft = left + 32 - viewport.clientWidth;
+          this.handleScroll();
+        }}>
           <pf-timeline-header></pf-timeline-header>
         </div>
       </div>

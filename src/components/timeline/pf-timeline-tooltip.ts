@@ -177,8 +177,8 @@ export class PFTimelineTooltip extends LitElement {
 
     const rect = this.anchorElement.getBoundingClientRect();
     const previewScale = this.getPreviewScale();
-    const tooltipWidth = this.canvasWidth * previewScale + 16; // padding
-    const tooltipHeight = this.canvasHeight * previewScale + 50; // padding + text
+    const tooltipWidth = this.metadataOnly ? 200 : this.canvasWidth * previewScale + 16; // padding
+    const tooltipHeight = this.metadataOnly ? 50 : this.canvasHeight * previewScale + 50; // padding + text
 
     // Position above the anchor by default
     let x = rect.left + rect.width / 2 - tooltipWidth / 2;
@@ -196,6 +196,8 @@ export class PFTimelineTooltip extends LitElement {
     this.posY = y;
   }
 
+  @property({ type: Boolean }) metadataOnly = false;
+
   render() {
     const previewScale = this.getPreviewScale();
     const displayWidth = this.canvasWidth * previewScale;
@@ -208,12 +210,12 @@ export class PFTimelineTooltip extends LitElement {
         style="left: ${this.posX}px; top: ${this.posY}px;"
       >
         <div class="tooltip-content">
-          <canvas
+          ${this.metadataOnly ? nothing : html`<canvas
             class="preview-canvas"
             width="${this.canvasWidth}"
             height="${this.canvasHeight}"
             style="width: ${displayWidth}px; height: ${displayHeight}px;"
-          ></canvas>
+          ></canvas>`}
           ${this.primaryText || this.secondaryText ? html`
             <div class="tooltip-info">
               ${this.primaryText ? html`<div class="primary">${this.primaryText}</div>` : nothing}

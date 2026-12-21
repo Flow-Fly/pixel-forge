@@ -1,3 +1,5 @@
+import { effect } from '../../../core/signal';
+import { compositeFrame } from '../../../utils/canvas-utils';
 import { html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { BaseComponent } from '../../../core/base-component';
@@ -14,7 +16,12 @@ export class PFTimelineFrameCells extends BaseComponent {
 
     .frame-cell {
       width: 32px;
-      height: 24px;
+      height: 64px;
+      flex-direction: column;
+      gap: 8px;
+      padding: 2px 0 12px;
+      border: 0;
+      background: transparent;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -44,6 +51,23 @@ export class PFTimelineFrameCells extends BaseComponent {
     .frame-number {
       font-size: 11px;
     }
+
+    .preview { width: 26px; height: 26px; display: block; position: relative; z-index: 1;
+      background: repeating-conic-gradient(#8882 0% 25%, transparent 0% 50%) 0 / 8px 8px;
+      transition: transform 140ms ease; pointer-events: none; }
+    .frame-cell:first-child .preview { transform-origin: left center; }
+    .frame-cell:last-child .preview { transform-origin: right center; }
+    .preview canvas { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+    .frame-cell:focus-visible { outline: 2px solid var(--pf-color-primary); outline-offset: -2px; }
+    :host(:not([dragging])) .frame-cell:focus-visible .preview { transform: scale(1.65); z-index: 3; }
+    :host(:not([dragging])) .frame-cell:has(+ .frame-cell:focus-visible) .preview,
+    :host(:not([dragging])) .frame-cell:focus-visible + .frame-cell .preview { transform: scale(1.2); z-index: 2; }
+    @media (hover: hover) and (pointer: fine) {
+      :host(:not([dragging])):not(:has(.frame-cell:focus-visible)) .frame-cell:hover .preview { transform: scale(1.65); z-index: 3; }
+      :host(:not([dragging])):not(:has(.frame-cell:focus-visible)) .frame-cell:has(+ .frame-cell:hover) .preview,
+      :host(:not([dragging])):not(:has(.frame-cell:focus-visible)) .frame-cell:hover + .frame-cell .preview { transform: scale(1.2); z-index: 2; }
+    }
+    @media (prefers-reduced-motion: reduce) { .preview { transition: none; } }
 
     /* Tag column tinting */
     .frame-cell.tag-tinted {
@@ -78,11 +102,118 @@ export class PFTimelineFrameCells extends BaseComponent {
   private context = defaultProjectContext;
   private draggedFrameContext: ProjectContext | null = null;
 
+  private viewport: HTMLElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private pendingDraw = 0;
+  private previews = new Map<string, HTMLCanvasElement>();
+  private previewCells: HTMLElement[] = [];
+  private focusId: string | null = null;
+
+  protected firstUpdated() {
+    this.viewport = (this.getRootNode() as ShadowRoot).host?.parentElement;
+    this.viewport?.addEventListener('scroll', this.handleViewportScroll);
+    this.resizeObserver = new ResizeObserver(this.schedulePreviews);
+    if (this.viewport) this.resizeObserver.observe(this.viewport);
+    this.schedulePreviews();
+  }
+
+  protected updated() {
+    this.previewCells = [...this.renderRoot.querySelectorAll<HTMLElement>('.preview')];
+    this.schedulePreviews();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.viewport?.removeEventListener('scroll', this.handleViewportScroll);
+    this.resizeObserver?.disconnect();
+    cancelAnimationFrame(this.pendingDraw);
+    this.pendingDraw = 0;
+    for (const canvas of this.previews.values()) canvas.remove();
+    this.previews.clear();
+  }
+
+  private handleViewportScroll = () => {
+    this.handleMouseLeave();
+    this.schedulePreviews();
+  };
+
+  private schedulePreviews = () => {
+    if (this.pendingDraw || !this.isConnected) return;
+    const context = this.context;
+    this.pendingDraw = requestAnimationFrame(() => {
+      this.pendingDraw = 0;
+      if (context !== this.context || !this.viewport) return;
+      const cells = this.previewCells;
+      const start = Math.max(0, Math.floor(this.viewport.scrollLeft / 32) - 4);
+      const end = Math.min(cells.length, Math.ceil((this.viewport.scrollLeft + this.viewport.clientWidth) / 32) + 4);
+      const retained = new Set<string>();
+      for (let index = start; index < end; index++) {
+        const cell = cells[index];
+        const frameId = cell.dataset.frameId!;
+        retained.add(frameId);
+        let canvas = this.previews.get(frameId);
+        if (!canvas) {
+          canvas = document.createElement('canvas');
+          const width = context.project.width.value;
+          const height = context.project.height.value;
+          const scale = Math.min(1, 64 / Math.max(width, height));
+          canvas.width = Math.max(1, Math.round(width * scale));
+          canvas.height = Math.max(1, Math.round(height * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.imageSmoothingEnabled = false;
+            ctx.scale(canvas.width / width, canvas.height / height);
+            compositeFrame(frameId, ctx, { context });
+          }
+          this.previews.set(frameId, canvas);
+        }
+        if (canvas.parentElement !== cell) cell.replaceChildren(canvas);
+      }
+      for (const [id, canvas] of this.previews) {
+        if (!retained.has(id)) { canvas.remove(); this.previews.delete(id); }
+      }
+    });
+  };
+
+  private handleKeyDown(event: KeyboardEvent) {
+    const buttons = [...this.renderRoot.querySelectorAll<HTMLButtonElement>('button')];
+    const current = buttons.indexOf(event.currentTarget as HTMLButtonElement);
+    let next = current;
+    if (event.key === 'ArrowLeft') next = Math.max(0, current - 1);
+    else if (event.key === 'ArrowRight') next = Math.min(buttons.length - 1, current + 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = buttons.length - 1;
+    else return;
+    event.preventDefault();
+    buttons.forEach((button, index) => { button.tabIndex = index === next ? 0 : -1; });
+    this.focusId = buttons[next].dataset.frameId!;
+    buttons[next].focus({ preventScroll: true });
+    this.dispatchEvent(new CustomEvent('frame-focus-scroll', {
+      detail: { column: next }, bubbles: true, composed: true,
+    }));
+  }
+
   connectedCallback() {
     super.connectedCallback();
+    if (this.hasUpdated) this.firstUpdated();
     this.subscribeToActiveProjectContext((context) => {
       this.context = context;
+      this.focusId = null;
       this.requestUpdate();
+      return effect(() => {
+        void context.project.revision.value;
+        void context.project.width.value;
+        void context.project.height.value;
+        void context.layers.layers.value;
+        void context.animation.cels.value;
+        void context.animation.frames.value;
+        void context.palette.colors.value;
+        cancelAnimationFrame(this.pendingDraw);
+        this.pendingDraw = 0;
+        for (const canvas of this.previews.values()) canvas.remove();
+        this.previews.clear();
+        this.schedulePreviews();
+      });
     });
   }
 
@@ -103,7 +234,8 @@ export class PFTimelineFrameCells extends BaseComponent {
     );
   }
 
-  private handleMouseEnter(e: MouseEvent, frameId: string, frameIndex: number) {
+  private handleMouseEnter(e: Event, frameId: string, frameIndex: number) {
+    if (this.draggedFrameIndex !== null) return;
     this.dispatchEvent(
       new CustomEvent('frame-hover-start', {
         detail: { frameId, frameIndex, target: e.currentTarget },
@@ -124,6 +256,7 @@ export class PFTimelineFrameCells extends BaseComponent {
 
   // Drag-drop handlers
   private handleDragStart(index: number, e: DragEvent) {
+    this.setAttribute('dragging', '');
     this.draggedFrameIndex = index;
     this.draggedFrameContext = this.context;
     if (e.dataTransfer) {
@@ -140,6 +273,7 @@ export class PFTimelineFrameCells extends BaseComponent {
   }
 
   private handleDragEnd() {
+    this.removeAttribute('dragging');
     this.draggedFrameIndex = null;
     this.dragOverFrameIndex = null;
     this.draggedFrameContext = null;
@@ -165,6 +299,7 @@ export class PFTimelineFrameCells extends BaseComponent {
       new ReorderFrameCommand(this.draggedFrameIndex, targetIndex, context)
     );
 
+    this.removeAttribute('dragging');
     this.draggedFrameIndex = null;
     this.dragOverFrameIndex = null;
     this.draggedFrameContext = null;
@@ -207,6 +342,9 @@ export class PFTimelineFrameCells extends BaseComponent {
     const currentFrameId = animation.currentFrameId.value;
     const tags = animation.tags.value;
 
+    const visibleFrames = frames.filter((_, index) => !this.isFrameHidden(index, tags));
+    const tabId = visibleFrames.some(frame => frame.id === this.focusId)
+      ? this.focusId : visibleFrames.find(frame => frame.id === currentFrameId)?.id ?? visibleFrames[0]?.id;
     return html`
       ${frames.map((frame, index) => {
         // Skip frames that are hidden (inside collapsed tags)
@@ -220,10 +358,20 @@ export class PFTimelineFrameCells extends BaseComponent {
         const hasTint = tagColor !== null;
 
         return html`
-          <div
+          <button type="button"
+            data-frame-id=${frame.id}
+            tabindex=${frame.id === tabId ? 0 : -1}
+            aria-label=${`Frame ${index + 1}, ${frame.duration} milliseconds`}
+            aria-pressed=${frame.id === currentFrameId}
+            @keydown=${this.handleKeyDown}
+            @focus=${(e: FocusEvent) => this.handleMouseEnter(e, frame.id, index)}
+            @blur=${this.handleMouseLeave}
             class="frame-cell ${frame.id === currentFrameId ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${dragOverClass} ${hasTint ? 'tag-tinted' : ''}"
             style="${hasTint ? `--tag-tint-color: ${tagColor}` : ''}"
-            @click=${() => this.selectFrame(frame.id)}
+            @click=${() => {
+              this.focusId = frame.id;
+              this.selectFrame(frame.id);
+            }}
             @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, frame.id, index)}
             @mouseenter=${(e: MouseEvent) => this.handleMouseEnter(e, frame.id, index)}
             @mouseleave=${this.handleMouseLeave}
@@ -235,7 +383,8 @@ export class PFTimelineFrameCells extends BaseComponent {
             @drop=${(e: DragEvent) => this.handleDrop(index, e)}
           >
             <span class="frame-number">${index + 1}</span>
-          </div>
+            <span class="preview" data-frame-id=${frame.id} aria-hidden="true"></span>
+          </button>
         `;
       })}
     `;
