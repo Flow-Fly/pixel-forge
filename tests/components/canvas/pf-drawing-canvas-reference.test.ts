@@ -96,6 +96,7 @@ function createCanvasContext(): CanvasRenderingContext2D {
 
 function createContext(layers: Layer[]): ProjectContext {
   return {
+    frameDifferences: { active: false, clear: vi.fn() },
     animation: {
       cels: { value: new Map() },
       currentFrameId: { value: 'frame-1' },

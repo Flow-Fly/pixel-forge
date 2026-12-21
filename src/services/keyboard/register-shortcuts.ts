@@ -39,6 +39,7 @@ interface ShortcutRegistration {
   description: string;
   options?: {
     quick?: boolean;
+    cancelOnBlur?: boolean;
     releaseAction?: ShortcutAction;
     physicalCode?: string;
     when?: () => boolean;
@@ -618,7 +619,27 @@ function highestGuideNumber(target: Uint8Array): number {
   return highest;
 }
 
+let heldDifferenceContext: ProjectContext | null = null;
+
 const viewShortcuts: ShortcutGroup = [
+  {
+    key: 'd', modifiers: [], description: 'Hold frame differences',
+    action: () => {
+      heldDifferenceContext = getActiveProjectContext();
+      heldDifferenceContext.frameDifferences.hold();
+    },
+    options: {
+      quick: true, cancelOnBlur: true,
+      when: () => {
+        const view = getActiveProjectContext().frameDifferences;
+        return view.canvasActive.value && view.available;
+      },
+      releaseAction: () => {
+        heldDifferenceContext?.frameDifferences.release();
+        heldDifferenceContext = null;
+      },
+    },
+  },
   {
     key: '0',
     modifiers: [],

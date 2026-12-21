@@ -187,6 +187,7 @@ const canvasShortcuts: ShortcutCategory = {
   name: "Canvas",
   shortcuts: [
     { key: "c", action: "Canvas resize" },
+    { key: "d (hold)", action: "Frame differences (Escape to exit)" },
   ],
 };
 

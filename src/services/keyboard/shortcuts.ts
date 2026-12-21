@@ -1,4 +1,4 @@
-import { signal } from '../../core/signal';
+import { effect, signal } from '../../core/signal';
 import { shouldPreserveNativeKeyboardBehavior } from './native-keyboard-behavior';
 
 type ShortcutAction = () => void;
@@ -11,6 +11,7 @@ interface Shortcut {
   action: ShortcutAction;
   description: string;
   when?: ShortcutCondition;
+  cancelOnBlur?: boolean;
   quick?: boolean;           // If true, tool is temporary while key held
   releaseAction?: ShortcutAction; // Called on key release (for quick tools)
 }
@@ -26,6 +27,10 @@ class KeyboardService {
   constructor() {
     window.addEventListener('keydown', this.handleKeyDown.bind(this));
     window.addEventListener('keyup', this.handleKeyUp.bind(this));
+    window.addEventListener('blur', () => this.cancelQuickHolds());
+    effect(() => {
+      if (!this.enabled.value) this.cancelQuickHolds();
+    });
   }
 
   register(
@@ -34,6 +39,7 @@ class KeyboardService {
     action: ShortcutAction,
     description: string,
     options?: {
+      cancelOnBlur?: boolean;
       quick?: boolean;
       releaseAction?: ShortcutAction;
       physicalCode?: string;
@@ -56,6 +62,7 @@ class KeyboardService {
       description,
       when: options?.when,
       quick: options?.quick,
+      cancelOnBlur: options?.cancelOnBlur,
       releaseAction: options?.releaseAction,
     };
     this.shortcuts.set(id, shortcut);
@@ -141,6 +148,15 @@ class KeyboardService {
     }
 
     match.shortcut.action();
+  }
+
+  private cancelQuickHolds() {
+    for (const id of this.activeQuickKeys) {
+      const shortcut = this.shortcuts.get(id);
+      if (!shortcut?.cancelOnBlur) continue;
+      this.activeQuickKeys.delete(id);
+      shortcut.releaseAction?.();
+    }
   }
 
   private handleKeyUp(e: KeyboardEvent) {

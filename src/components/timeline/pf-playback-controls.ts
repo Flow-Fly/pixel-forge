@@ -1,3 +1,4 @@
+import { DIFFERENCE_COLORS } from '../canvas/frame-differences';
 import { html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { BaseComponent } from '../../core/base-component';
@@ -25,6 +26,7 @@ export class PFPlaybackControls extends BaseComponent {
       cursor: pointer;
       font-size: 12px;
       text-transform: uppercase;
+      white-space: nowrap;
       letter-spacing: 0;
     }
 
@@ -50,6 +52,35 @@ export class PFPlaybackControls extends BaseComponent {
       color: var(--pf-color-accent-hover);
       border-color: var(--pf-color-primary);
       box-shadow: var(--pf-shadow-glow);
+    }
+
+    .difference-toggle {
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .difference-status {
+      flex-shrink: 0;
+      display: grid;
+      gap: 2px;
+      font-size: 11px;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .difference-counts {
+      display: flex;
+      gap: 4px;
+    }
+
+    @media (max-width: 990px) {
+      .difference-toggle > span { display: none; }
+      .difference-word {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      .difference-counts { gap: 3px; }
     }
 
     .info-text {
@@ -159,6 +190,33 @@ export class PFPlaybackControls extends BaseComponent {
     return `${ms}ms`;
   }
 
+  private renderFrameDifferences() {
+    const differences = this.context.frameDifferences;
+    const inspecting = differences.active;
+    const status = differences.status.value;
+    const differenceTitle = differences.available
+      ? 'Frame differences (hold D; Escape to exit)'
+      : 'Frame differences unavailable: needs a previous frame and no active edit or playback';
+    return html`
+      <button type="button" aria-label=${differenceTitle} title=${differenceTitle}
+        aria-pressed=${String(inspecting)} class=${inspecting ? 'difference-toggle active' : 'difference-toggle'}
+        ?disabled=${!differences.available} @click=${() => differences.toggle()}>
+        Δ <span>Differences</span>
+      </button>
+      ${inspecting && status ? html`
+        <span role="status" class="difference-status">
+          <span><span class="difference-word">Frames </span>${status.previous} → ${status.current}:
+            ${status.added + status.removed + status.changed === 0 ? 'No differences' : nothing}
+          </span>
+          <span class="difference-counts">
+          <span style="color: rgb(${DIFFERENCE_COLORS.added.slice(0, 3).join(' ')})">+ <span class="difference-word">added </span>${status.added}</span> ·
+          <span style="color: rgb(${DIFFERENCE_COLORS.removed.slice(0, 3).join(' ')})">− <span class="difference-word">removed </span>${status.removed}</span> ·
+          <span style="color: rgb(${DIFFERENCE_COLORS.changed.slice(0, 3).join(' ')})">Δ <span class="difference-word">changed </span>${status.changed}</span>
+          </span>
+        </span>` : nothing}
+    `;
+  }
+
   render() {
     const animation = this.context.animation;
     const isPlaying = animation.isPlaying.value;
@@ -175,6 +233,8 @@ export class PFPlaybackControls extends BaseComponent {
       <button type="button" aria-label="Last frame" @click=${() => animation.goToFrame(animation.frames.value[frameCount - 1]?.id)}>
         &gt;|
       </button>
+
+      ${this.renderFrameDifferences()}
 
       ${this.compact
         ? nothing
