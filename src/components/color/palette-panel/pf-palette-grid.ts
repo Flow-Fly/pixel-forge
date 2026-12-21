@@ -39,12 +39,26 @@ export class PFPaletteGrid extends BaseComponent {
     }
 
     .swatch {
+      display: block;
+      min-width: 0;
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
       width: 100%;
       height: 100%;
       cursor: pointer;
       position: relative;
       transition: transform 0.1s ease;
     }
+
+    .swatch:focus-visible {
+      outline: 2px solid var(--pf-color-accent);
+      outline-offset: -2px;
+      z-index: 2;
+    }
+
+    .inspection-status { font-size: 11px; min-height: 1.4em; line-height: 1.4; margin-block: 4px; }
 
     .swatch-container:hover .swatch {
       transform: scale(1.1);
@@ -278,9 +292,15 @@ export class PFPaletteGrid extends BaseComponent {
   connectedCallback() {
     super.connectedCallback();
     this.subscribeToActiveProjectContext((context) => {
+      this.context.paletteInspection.clear();
       this.context = context;
       this.requestUpdate();
     });
+  }
+
+  disconnectedCallback() {
+    this.context.paletteInspection.clear();
+    super.disconnectedCallback();
   }
 
   private get colors() {
@@ -504,7 +524,13 @@ export class PFPaletteGrid extends BaseComponent {
         @dragleave=${this.handleDragLeave}
         @drop=${(e: DragEvent) => this.handleDrop(index, e)}
       >
-        <div
+        <button
+          type="button"
+          aria-label="Palette color ${index + 1}, ${color.toUpperCase()}${isUsed ? ", in use" : ""}"
+          @pointerenter=${() => this.context.paletteInspection.setSource('hover', index)}
+          @pointerleave=${() => this.context.paletteInspection.setSource('hover', null)}
+          @focus=${() => this.context.paletteInspection.setSource('focus', index)}
+          @blur=${() => this.context.paletteInspection.setSource('focus', null)}
           class="swatch ${isUsed ? 'swatch-used' : ''}"
           style="background-color: ${color}"
           title="${this.getSwatchTitle(color, isUsed)}"
@@ -513,7 +539,7 @@ export class PFPaletteGrid extends BaseComponent {
           @contextmenu=${(e: MouseEvent) => this.handleSwatchRightClick(e, color, index)}
           @dragstart=${(e: DragEvent) => this.handleDragStart(index, color, e)}
           @dragend=${this.handleDragEnd}
-        ></div>
+        ></button>
         <button
           class="swatch-delete"
           @click=${(e: Event) => this.handleDeleteColor(e, index)}
@@ -544,6 +570,8 @@ export class PFPaletteGrid extends BaseComponent {
   }
 
   render() {
+    const inspection = this.context.paletteInspection.active;
+    const count = this.context.paletteInspection.count.value;
     const colors = this.palette.mainColors.value;
     const usedColors = this.palette.usedColors.value;
 
@@ -555,6 +583,10 @@ export class PFPaletteGrid extends BaseComponent {
       >
         ${colors.map((color, index) => this.renderSwatch(color, index, usedColors))}
       </div>
+      <div class="inspection-status" role="status" aria-label=${inspection && count !== null
+        ? `Palette color ${inspection.index + 1}, ${inspection.color}: ${count} visible pixels` : ''}>${inspection && count !== null
+        ? `${inspection.index + 1} · ${inspection.color} · ${count} visible pixels`
+        : ''}</div>
       ${this.renderDeleteDialog()}
     `;
   }

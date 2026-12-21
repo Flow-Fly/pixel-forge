@@ -1,3 +1,4 @@
+import { canvasInspectionIdentity } from './palette-inspection-store';
 import { signal } from '../core/signal';
 import type { ProjectContext } from './project-context';
 
@@ -17,18 +18,6 @@ export function createFrameDifferenceStore(context: ProjectContext) {
   let snapshot: unknown[] | null = null;
   let canEnter = () => false;
 
-  function identity(): unknown[] {
-    return [
-      context.animation.currentFrameId.value,
-      context.animation.frames.value,
-      context.animation.cels.value,
-      context.layers.layers.value,
-      context.palette.mainColors.value,
-      context.project.revision.value,
-      context.project.width.value,
-      context.project.height.value,
-    ];
-  }
 
   function clear() {
     held.value = false;
@@ -65,7 +54,7 @@ export function createFrameDifferenceStore(context: ProjectContext) {
       if (
         !available() ||
         !snapshot ||
-        identity().some((value, index) => value !== snapshot![index])
+        canvasInspectionIdentity(context).some((value, index) => value !== snapshot![index])
       ) {
         clear();
         return false;
@@ -74,7 +63,8 @@ export function createFrameDifferenceStore(context: ProjectContext) {
     },
     hold() {
       if (!available()) return;
-      snapshot = identity();
+      context.paletteInspection.clear();
+      snapshot = canvasInspectionIdentity(context);
       held.value = true;
     },
     release() {
@@ -86,7 +76,8 @@ export function createFrameDifferenceStore(context: ProjectContext) {
         return;
       }
       if (!available()) return;
-      snapshot = identity();
+      context.paletteInspection.clear();
+      snapshot = canvasInspectionIdentity(context);
       latched.value = true;
     },
     clear,

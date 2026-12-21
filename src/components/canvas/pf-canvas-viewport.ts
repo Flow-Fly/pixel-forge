@@ -88,6 +88,7 @@ export class PFCanvasViewport extends BaseComponent {
     window.addEventListener('keydown', this.guardInspectionKeyboard, true);
     this.subscribeToActiveProjectContext((context) => {
       this.context.frameDifferences.clear();
+      this.context.paletteInspection.clear();
       this.context = context;
       context.frameDifferences.setEntryGuard(
         () => keyboardService.enabled.value && !TextTool.editingState.value.isEditing
@@ -124,6 +125,7 @@ export class PFCanvasViewport extends BaseComponent {
 
   disconnectedCallback() {
     this.context.frameDifferences.clear();
+    this.context.paletteInspection.clear();
     this.context.frameDifferences.setEntryGuard(() => false);
     this.removeEventListener('pointerenter', this.onInspectionEnter);
     this.removeEventListener('pointermove', this.onInspectionEnter);
@@ -156,9 +158,11 @@ export class PFCanvasViewport extends BaseComponent {
   }
 
   private onInspectionFocus = () => {
+    if (this.matches(':hover, :focus-within')) this.context.paletteInspection.clear();
     this.context.frameDifferences.canvasActive.value = this.matches(':hover, :focus-within');
   };
   private onInspectionEnter = () => {
+    this.context.paletteInspection.clear();
     this.context.frameDifferences.canvasActive.value = true;
   };
   private onInspectionLeave = () => {
@@ -168,6 +172,7 @@ export class PFCanvasViewport extends BaseComponent {
     this.context.frameDifferences.gestureActive.value = false;
   };
   private guardInspectionPointer = (event: Event) => {
+    this.context.paletteInspection.clear();
     if (this.context.frameDifferences.active) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -184,12 +189,14 @@ export class PFCanvasViewport extends BaseComponent {
     if (insideDialog) {
       this.context.frameDifferences.canvasActive.value = false;
       this.context.frameDifferences.clear();
+      this.context.paletteInspection.clear();
       return;
     }
     if (!this.context.frameDifferences.active) return;
     if (this.preserveInspectionKey(event)) return;
     if (event.key === 'Escape') {
       this.context.frameDifferences.clear();
+      this.context.paletteInspection.clear();
     } else if (event.key === 'Enter') {
       togglePlayback(this.context.animation);
     }
@@ -351,6 +358,7 @@ export class PFCanvasViewport extends BaseComponent {
 
   private onWindowBlur = () => {
     this.context.frameDifferences.clear();
+    this.context.paletteInspection.clear();
     this.context.frameDifferences.canvasActive.value = false;
     this.endInspectionGesture();
     handleWindowBlur(this.keyboardState);

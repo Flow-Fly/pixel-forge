@@ -96,6 +96,7 @@ function createCanvasContext(): CanvasRenderingContext2D {
 
 function createContext(layers: Layer[]): ProjectContext {
   return {
+    paletteInspection: { active: null, clear: vi.fn() },
     frameDifferences: { active: false, clear: vi.fn() },
     animation: {
       cels: { value: new Map() },

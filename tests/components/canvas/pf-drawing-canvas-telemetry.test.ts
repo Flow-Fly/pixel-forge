@@ -54,6 +54,7 @@ function createDrawingContext(
     canvas,
   };
   const context = {
+    paletteInspection: { active: null, clear: vi.fn() },
     frameDifferences: { active: false, clear: vi.fn() },
     animation: {
       cels: { value: new Map([[`${layer.id}:frame-1`, { id: 'cel-1', canvas }]]) },
