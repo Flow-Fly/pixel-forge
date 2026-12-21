@@ -156,3 +156,60 @@ it('keeps collapsed frame identity and suppresses docking while reordering', asy
     original[0].id,
   ]);
 });
+
+it('keeps metadata anchored after keyboard scrolling and hides it on ordinary scrolling', async () => {
+  const context = createProjectContext();
+  contexts.push(context);
+  context.animation.frames.value = Array.from({ length: 60 }, (_, order) => ({
+    id: `metadata-${order}`,
+    order,
+    duration: 100,
+  }));
+  setActiveProjectContext(context);
+  const timeline = document.createElement('pf-timeline');
+  timeline.style.cssText = 'display:flex;width:400px;height:300px';
+  document.body.append(timeline);
+  await settle();
+  const viewport = timeline.shadowRoot!.querySelector<HTMLElement>('.header-frames')!;
+  const header = viewport.querySelector('pf-timeline-header')!;
+  const cells = header.shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const buttons = [...cells.shadowRoot!.querySelectorAll<HTMLButtonElement>('button')];
+  const tooltip = header.shadowRoot!.querySelector('pf-timeline-tooltip')!;
+  const popover = tooltip.shadowRoot!.querySelector<HTMLElement>('[popover]')!;
+  buttons[0].focus();
+  for (const [key, index] of [
+    ['End', 59],
+    ['Home', 0],
+  ] as const) {
+    (cells.shadowRoot!.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true })
+    );
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(popover.matches(':popover-open')).toBe(true);
+    expect(popover.textContent).toContain(`Frame ${index + 1} · 100ms`);
+    const anchor = buttons[index].getBoundingClientRect();
+    const bounds = popover.getBoundingClientRect();
+    expect(bounds.left).toBeLessThan(anchor.right);
+    expect(bounds.right).toBeGreaterThan(anchor.left);
+    expect(anchor.left).toBeGreaterThanOrEqual(viewport.getBoundingClientRect().left);
+  }
+  viewport.scrollLeft = 173;
+  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(popover.matches(':popover-open')).toBe(false);
+  buttons[0].blur();
+  const first = Math.ceil(viewport.scrollLeft / 32);
+  const last = Math.floor((viewport.scrollLeft + viewport.clientWidth) / 32) - 1;
+  for (const index of [first, last]) {
+    await page
+      .getByRole('button', { name: `Frame ${index + 1}, 100 milliseconds`, exact: true })
+      .hover();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const art = buttons[index].querySelector('.preview')!.getBoundingClientRect();
+    const bounds = viewport.getBoundingClientRect();
+    expect(art.width).toBeGreaterThan(40);
+    expect(art.left).toBeGreaterThanOrEqual(bounds.left);
+    expect(art.right).toBeLessThanOrEqual(bounds.right);
+  }
+});

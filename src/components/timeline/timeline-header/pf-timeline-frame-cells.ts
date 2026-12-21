@@ -157,6 +157,7 @@ export class PFTimelineFrameCells extends BaseComponent {
   private previews = new Map<string, HTMLCanvasElement>();
   private previewCells: HTMLElement[] = [];
   private focusId: string | null = null;
+  private focusScroll: { target: HTMLButtonElement; scrollLeft: number } | null = null;
 
   protected firstUpdated() {
     this.viewport = (this.getRootNode() as ShadowRoot).host?.parentElement;
@@ -173,6 +174,7 @@ export class PFTimelineFrameCells extends BaseComponent {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.focusScroll = null;
     this.viewport?.removeEventListener('scroll', this.handleViewportScroll);
     this.resizeObserver?.disconnect();
     cancelAnimationFrame(this.pendingDraw);
@@ -182,7 +184,19 @@ export class PFTimelineFrameCells extends BaseComponent {
   }
 
   private handleViewportScroll = () => {
-    this.handleMouseLeave();
+    const focusScroll = this.focusScroll;
+    this.focusScroll = null;
+    if (
+      focusScroll &&
+      this.viewport?.scrollLeft === focusScroll.scrollLeft &&
+      this.shadowRoot?.activeElement === focusScroll.target
+    ) {
+      const frameId = focusScroll.target.dataset.frameId!;
+      const index = this.context.animation.frames.value.findIndex((frame) => frame.id === frameId);
+      this.showFrameMetadata(focusScroll.target, frameId, index);
+    } else {
+      this.handleMouseLeave();
+    }
     this.schedulePreviews();
   };
 
@@ -201,6 +215,13 @@ export class PFTimelineFrameCells extends BaseComponent {
       const retained = new Set<string>();
       for (let index = start; index < end; index++) {
         const cell = cells[index];
+        const left = index * 32 - this.viewport.scrollLeft;
+        cell.style.transformOrigin =
+          left < 12
+            ? 'left center'
+            : left + 32 > this.viewport.clientWidth - 12
+              ? 'right center'
+              : 'center';
         const frameId = cell.dataset.frameId!;
         retained.add(frameId);
         let canvas = this.previews.get(frameId);
@@ -245,6 +266,7 @@ export class PFTimelineFrameCells extends BaseComponent {
     });
     this.focusId = buttons[next].dataset.frameId!;
     buttons[next].focus({ preventScroll: true });
+    const previousScroll = this.viewport?.scrollLeft;
     this.dispatchEvent(
       new CustomEvent('frame-focus-scroll', {
         detail: { column: next },
@@ -252,6 +274,10 @@ export class PFTimelineFrameCells extends BaseComponent {
         composed: true,
       })
     );
+    this.focusScroll =
+      this.viewport && previousScroll !== this.viewport.scrollLeft
+        ? { target: buttons[next], scrollLeft: this.viewport.scrollLeft }
+        : null;
   }
 
   connectedCallback() {
@@ -260,6 +286,7 @@ export class PFTimelineFrameCells extends BaseComponent {
     this.subscribeToActiveProjectContext((context) => {
       this.context = context;
       this.focusId = null;
+      this.focusScroll = null;
       this.requestUpdate();
       return effect(() => {
         void context.project.revision.value;
@@ -296,10 +323,14 @@ export class PFTimelineFrameCells extends BaseComponent {
   }
 
   private handleMouseEnter(e: Event, frameId: string, frameIndex: number) {
+    this.showFrameMetadata(e.currentTarget as HTMLElement, frameId, frameIndex);
+  }
+
+  private showFrameMetadata(target: HTMLElement, frameId: string, frameIndex: number) {
     if (this.draggedFrameIndex !== null) return;
     this.dispatchEvent(
       new CustomEvent('frame-hover-start', {
-        detail: { frameId, frameIndex, target: e.currentTarget },
+        detail: { frameId, frameIndex, target },
         bubbles: true,
         composed: true,
       })

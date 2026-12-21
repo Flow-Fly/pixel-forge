@@ -21,6 +21,14 @@ export class PFTimelineTooltip extends LitElement {
       overflow: visible;
     }
 
+    .tooltip.metadata {
+      width: 200px;
+    }
+    .metadata .tooltip-info {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
     .tooltip:popover-open {
       display: block;
     }
@@ -208,7 +216,11 @@ export class PFTimelineTooltip extends LitElement {
     const displayHeight = this.canvasHeight * previewScale;
 
     return html`
-      <div class="tooltip" popover="manual" style="left: ${this.posX}px; top: ${this.posY}px;">
+      <div
+        class="tooltip ${this.metadataOnly ? 'metadata' : ''}"
+        popover="manual"
+        style="left: ${this.posX}px; top: ${this.posY}px;"
+      >
         <div class="tooltip-content">
           ${
             this.metadataOnly
