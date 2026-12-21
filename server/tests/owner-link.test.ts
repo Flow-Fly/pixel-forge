@@ -209,3 +209,40 @@ it('revoked initiating session cannot confirm a pending proof', async () => {
   expect((await a.request('/api/auth/owner-link/confirm', proof)).status).toBe(403);
   expect(f.identityState().bindings).toHaveLength(1);
 });
+for (const stage of ['begin', 'candidate'] as const) {
+  it(`keeps the original method usable after ${stage} provider failure`, async () => {
+    const f = createOwnerSignInFixture(true, 'google'),
+      c = f.client();
+    await c.signIn('google');
+    if (stage === 'candidate') await challenge(f, c, 'begin');
+    const response = await c.request('/api/auth/owner-link/' + stage, {});
+    const { url } = (await response.json()) as { url: string };
+    const provider = stage === 'begin' ? 'google' : 'github';
+    f.queueUnavailable(provider);
+    await c.callback(provider, new URL(url).searchParams.get('state')!);
+    expect(f.identityState().bindings).toHaveLength(1);
+    expect((await c.request('/api/auth/owner-link/preview')).status).toBe(403);
+    const fresh = f.client();
+    await fresh.signIn('google');
+    expect((await fresh.session())?.ownerId).toBe('owner-A');
+  });
+}
+it('refuses an expired candidate callback before proof becomes confirmable', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const f = createOwnerSignInFixture(true, 'google'),
+      c = f.client();
+    await c.signIn('google');
+    const start = Date.now();
+    await challenge(f, c, 'begin');
+    const response = await c.request('/api/auth/owner-link/candidate', {});
+    const { url } = (await response.json()) as { url: string };
+    vi.setSystemTime(start + 300000);
+    f.queueProfile('github');
+    await c.callback('github', new URL(url).searchParams.get('state')!);
+    expect((await c.request('/api/auth/owner-link/preview')).status).toBe(403);
+    expect(f.identityState().bindings).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
