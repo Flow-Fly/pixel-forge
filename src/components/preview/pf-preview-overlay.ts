@@ -619,11 +619,17 @@ export class PFPreviewOverlay extends BaseComponent {
     this.animationFrameId = requestAnimationFrame(loop);
   }
 
+  private get effectivePreviewFrameId(): string {
+    const animation = this.context.animation;
+    if (animation.isPlaying.value) return animation.currentFrameId.value;
+    return animation.previewFrameId.value ?? animation.currentFrameId.value;
+  }
+
   private renderPreview() {
     if (!this.ctx || !this.previewCanvas) return;
 
     const { animation, layers } = this.context;
-    const currentFrameId = animation.currentFrameId.value;
+    const currentFrameId = this.effectivePreviewFrameId;
     const visibleLayers = layers.layers.value;
     const cels = animation.cels.value;
     const canvas = this.previewCanvas;
@@ -875,6 +881,9 @@ export class PFPreviewOverlay extends BaseComponent {
   render() {
     const { animation, project } = this.context;
     const isPlaying = animation.isPlaying.value;
+    const previewFrameId = this.effectivePreviewFrameId;
+    const previewFrameNumber =
+      animation.frames.value.findIndex((frame) => frame.id === previewFrameId) + 1;
     const canvasW = project.width.value;
     const canvasH = project.height.value;
     const previewScale = this.getPreviewScale();
@@ -898,7 +907,7 @@ export class PFPreviewOverlay extends BaseComponent {
           <span class="chevron ${this.collapsed ? 'collapsed' : ''}" @click=${this.toggleCollapse}
             >▼</span
           >
-          <span class="header-title">Preview</span>
+          <span class="header-title">Preview · ${previewFrameNumber}</span>
         </div>
 
         <div class="content ${this.collapsed ? 'collapsed' : ''}" style=${this.getContentStyle()}>

@@ -106,7 +106,6 @@ export class PFTimeline extends BaseComponent {
       background:
         linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px) 0 0 / 32px 32px,
         var(--pf-color-bg-dark);
-
     }
 
     .layers-column {
@@ -257,7 +256,7 @@ export class PFTimeline extends BaseComponent {
     if (activeId) {
       void executeTimelineProjectState(
         this.context,
-        createLayerDirectionRequest(this.context, activeId, direction),
+        createLayerDirectionRequest(this.context, activeId, direction)
       );
     }
   }
@@ -298,12 +297,16 @@ export class PFTimeline extends BaseComponent {
             @click=${this.addLayer}
             title=${guidedProject ? 'Guided projects keep one painting layer' : 'Add Layer'}
             ?disabled=${guidedProject}
-          >+</button>
+          >
+            +
+          </button>
           <button
             @click=${this.deleteLayer}
             title=${guidedProject ? 'Guided projects keep one painting layer' : 'Delete Layer'}
             ?disabled=${guidedProject || !canDelete}
-          >-</button>
+          >
+            -
+          </button>
           <button
             @click=${() => this.moveLayer('up')}
             title=${guidedProject ? 'Guided projects keep the painting layer fixed' : 'Move Up'}
@@ -319,7 +322,20 @@ export class PFTimeline extends BaseComponent {
             ↓
           </button>
         </div>
-        <div class="header-frames">
+        <div
+          class="header-frames"
+          @scroll=${() => {
+          if (this.scrollContainer) this.scrollContainer.scrollLeft = this.headerFrames.scrollLeft;
+        }}
+          @frame-focus-scroll=${(event: CustomEvent<{ column: number }>) => {
+          const left = event.detail.column * 32;
+          const viewport = this.headerFrames;
+          if (left < viewport.scrollLeft) this.scrollContainer.scrollLeft = left;
+          else if (left + 32 > viewport.scrollLeft + viewport.clientWidth)
+            this.scrollContainer.scrollLeft = left + 32 - viewport.clientWidth;
+          this.handleScroll();
+        }}
+        >
           <pf-timeline-header></pf-timeline-header>
         </div>
       </div>

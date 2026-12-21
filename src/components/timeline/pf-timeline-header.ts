@@ -7,7 +7,6 @@ import {
   AddFrameCommand,
   DeleteFrameCommand,
 } from '../../commands/animation-commands';
-import { compositeFrame } from '../../utils/canvas-utils';
 import './pf-timeline-tooltip';
 import './pf-tag-preview';
 import '../ui/pf-context-menu';
@@ -60,7 +59,7 @@ export class PFTimelineHeader extends BaseComponent {
     :host {
       display: flex;
       align-items: flex-end;
-      height: 74px;
+      height: 114px;
       background-color: rgba(255, 255, 255, 0.018);
       border-bottom: 1px solid var(--pf-color-border);
       position: relative;
@@ -196,16 +195,8 @@ export class PFTimelineHeader extends BaseComponent {
 
     this.tooltip.primaryText = `Frame ${frameIndex + 1} · ${durationText}`;
     this.tooltip.secondaryText = tagText;
-    this.tooltip.canvasWidth = context.project.width.value;
-    this.tooltip.canvasHeight = context.project.height.value;
-
+    this.tooltip.metadataOnly = true;
     this.tooltip.show(target);
-    requestAnimationFrame(() => {
-      const ctx = this.tooltip.getContext();
-      if (ctx) {
-        compositeFrame(frameId, ctx, { context });
-      }
-    });
   }
 
   private handleFrameHoverEnd() {

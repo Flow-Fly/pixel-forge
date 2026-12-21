@@ -21,6 +21,14 @@ export class PFTimelineTooltip extends LitElement {
       overflow: visible;
     }
 
+    .tooltip.metadata {
+      width: 200px;
+    }
+    .metadata .tooltip-info {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
     .tooltip:popover-open {
       display: block;
     }
@@ -48,7 +56,11 @@ export class PFTimelineTooltip extends LitElement {
         linear-gradient(45deg, transparent 75%, #333 75%),
         linear-gradient(-45deg, transparent 75%, #333 75%);
       background-size: 8px 8px;
-      background-position: 0 0, 0 4px, 4px -4px, -4px 0px;
+      background-position:
+        0 0,
+        0 4px,
+        4px -4px,
+        -4px 0px;
       background-color: #222;
     }
 
@@ -177,12 +189,18 @@ export class PFTimelineTooltip extends LitElement {
 
     const rect = this.anchorElement.getBoundingClientRect();
     const previewScale = this.getPreviewScale();
-    const tooltipWidth = this.canvasWidth * previewScale + 16; // padding
-    const tooltipHeight = this.canvasHeight * previewScale + 50; // padding + text
+    const tooltipWidth = this.metadataOnly ? 200 : this.canvasWidth * previewScale + 16; // padding
+    const tooltipHeight = this.metadataOnly ? 50 : this.canvasHeight * previewScale + 50; // padding + text
 
     // Position above the anchor by default
     let x = rect.left + rect.width / 2 - tooltipWidth / 2;
-    let y = rect.top - tooltipHeight - 8;
+    const owner = (this.anchorElement.getRootNode() as ShadowRoot).host;
+    const header =
+      owner?.localName === 'pf-timeline-frame-cells'
+        ? (owner.getRootNode() as ShadowRoot).host
+        : owner;
+    const top = this.metadataOnly && header ? header.getBoundingClientRect().top : rect.top;
+    let y = top - tooltipHeight - 8;
 
     // If would go off top, position below
     if (y < 8) {
@@ -196,6 +214,8 @@ export class PFTimelineTooltip extends LitElement {
     this.posY = y;
   }
 
+  @property({ type: Boolean }) metadataOnly = false;
+
   render() {
     const previewScale = this.getPreviewScale();
     const displayWidth = this.canvasWidth * previewScale;
@@ -203,23 +223,31 @@ export class PFTimelineTooltip extends LitElement {
 
     return html`
       <div
-        class="tooltip"
+        class="tooltip ${this.metadataOnly ? 'metadata' : ''}"
         popover="manual"
         style="left: ${this.posX}px; top: ${this.posY}px;"
       >
         <div class="tooltip-content">
-          <canvas
-            class="preview-canvas"
-            width="${this.canvasWidth}"
-            height="${this.canvasHeight}"
-            style="width: ${displayWidth}px; height: ${displayHeight}px;"
-          ></canvas>
-          ${this.primaryText || this.secondaryText ? html`
-            <div class="tooltip-info">
-              ${this.primaryText ? html`<div class="primary">${this.primaryText}</div>` : nothing}
-              ${this.secondaryText ? html`<div class="secondary">${this.secondaryText}</div>` : nothing}
-            </div>
-          ` : nothing}
+          ${
+            this.metadataOnly
+              ? nothing
+              : html`<canvas
+                  class="preview-canvas"
+                  width="${this.canvasWidth}"
+                  height="${this.canvasHeight}"
+                  style="width: ${displayWidth}px; height: ${displayHeight}px;"
+                ></canvas>`
+          }
+          ${
+            this.primaryText || this.secondaryText
+              ? html`
+                  <div class="tooltip-info">
+                    ${this.primaryText ? html`<div class="primary">${this.primaryText}</div>` : nothing}
+                    ${this.secondaryText ? html`<div class="secondary">${this.secondaryText}</div>` : nothing}
+                  </div>
+                `
+              : nothing
+          }
         </div>
       </div>
     `;
