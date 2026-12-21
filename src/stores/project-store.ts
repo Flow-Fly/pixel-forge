@@ -15,14 +15,8 @@ import { MAX_PALETTE_SIZE } from './palette/types';
 import { canvasToPngBytes } from '../utils/canvas-binary';
 import {
   dispatchProjectCompatibilityWarning,
-  hydrateProjectFrames,
-  hydrateProjectLayers,
-  refreshProjectPaletteAfterLoad,
-  restoreProjectAnimationState,
-  restoreProjectFrameTags,
-  restoreProjectPaletteForLoad,
-  selectFirstLoadedLayer,
-  type ProjectLoadStores,
+  prepareProjectForLoad,
+  finishPreparedProject,
 } from '../serialization/project-load';
 import {
   PROJECT_VERSION,
@@ -231,7 +225,6 @@ class ProjectStore {
   private readonly history: ProjectHistoryStore;
   private readonly guidedDrawing: ProjectGuidedDrawingStore;
   private readonly layers: ProjectLayerStore;
-  private readonly loadStores: ProjectLoadStores;
   private readonly palette: ProjectPaletteStore;
   private readonly refs: StoreRefs;
   private readonly selection: ProjectSelectionStore;
@@ -248,11 +241,6 @@ class ProjectStore {
     this.palette = dependencies.palette;
     this.refs = dependencies.refs;
     this.selection = dependencies.selection;
-    this.loadStores = {
-      animation: this.animation,
-      layers: this.layers,
-      palette: this.palette,
-    };
     this.refs.registerCanvasSizeSource(this);
   }
 
@@ -501,24 +489,23 @@ class ProjectStore {
         .map((layer) => [layer.id, new Uint8Array(layer.data)])
     );
 
-    // Clear onion skin cache (old project's cels are no longer valid)
+    const prepared = await prepareProjectForLoad(file);
+    const colors = [...(file.palette ?? this.palette.mainColors.value)];
+    finishPreparedProject(prepared, colors);
+    if (file.palette !== undefined) {
+      this.palette.restorePaletteForLoad(file.palette, file.paletteEntries?.map(entry => entry.id));
+    } else {
+      for (const color of colors) this.palette.getOrAddColor(color);
+    }
     onionSkinCache.clear();
-    // Loading replaces the whole drawing. Drop outgoing cels before palette
-    // restoration can rebuild or remap canvases that no longer belong here.
-    this.animation.cels.value = new Map();
-
     this.setSize(file.width, file.height);
     this.resetRevision();
     this.name.value = file.name || DEFAULT_PROJECT_NAME;
     this.guidedDrawing.load(file.guidedDrawing);
-
-    restoreProjectPaletteForLoad(this.loadStores, file);
-    await hydrateProjectLayers(this.loadStores, file);
-    await hydrateProjectFrames(this.loadStores, file);
-    restoreProjectAnimationState(this.loadStores, file);
-    restoreProjectFrameTags(this.loadStores, file);
-    refreshProjectPaletteAfterLoad(this.loadStores);
-    selectFirstLoadedLayer(this.loadStores);
+    this.layers.layers.value = prepared.layers;
+    this.animation.commitProjectLoad(prepared.animation);
+    this.palette.refreshUsedColors();
+    if (prepared.layers[0]) this.layers.setActiveLayer(prepared.layers[0].id);
     this.loadedGroupLayerData = loadedGroupLayerData;
     this.resetProjectLocalState();
     if (options.preserveRevision !== undefined) {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -40,6 +40,7 @@ vi.mock('../../src/utils/canvas-binary', () => ({
   }),
 }));
 
+import { effect } from '../../src/core/signal';
 import { projectStore } from '../../src/stores/project';
 import { layerStore } from '../../src/stores/layers';
 import { animationStore } from '../../src/stores/animation';
@@ -195,6 +196,9 @@ function mockCanvasCloning() {
     function (this: HTMLCanvasElement) {
       return {
         imageSmoothingEnabled: false,
+        clearRect: vi.fn(),
+        putImageData: vi.fn(),
+        createImageData: vi.fn((width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) })),
         drawImage: vi.fn((source: HTMLCanvasElement) => {
           const sourceBytes = canvasBytes.get(source);
           if (sourceBytes) canvasBytes.set(this, new Uint8Array(sourceBytes));
@@ -210,12 +214,10 @@ async function unlinkAndReload({
   layerId,
   middleFrameId,
 }: LinkedCelPersistenceFixture): Promise<[ProjectFile, ProjectFile]> {
-  const drawing = mockCanvasCloning();
   const result = await executeTimelineProjectState(
     context,
     createCelUnlinkRequest(context, layerId, middleFrameId)
   );
-  drawing.mockRestore();
   expect(result.ok).toBe(true);
 
   const saved = await context.project.saveProject();
@@ -253,7 +255,9 @@ function expectLinkedCelCanvasBytes(file: ProjectFile, layerId: string): void {
 }
 
 describe('project save -> load -> save round-trip (structural)', () => {
+  afterEach(() => vi.restoreAllMocks());
   beforeEach(async () => {
+    mockCanvasCloning();
     vi.useFakeTimers(); // keeps auto-save + deferred resetView from firing
     await projectStore.newProject(16, 12);
     vi.useRealTimers();
@@ -287,6 +291,59 @@ describe('project save -> load -> save round-trip (structural)', () => {
 
     return await projectStore.saveProject();
   }
+
+  it('publishes only the initial and complete collections during a long load', async () => {
+    const saved = await buildSampleProject();
+    saved.frames = Array.from({ length: 60 }, (_, order) => ({
+      ...saved.frames[0], id: `loaded-${order}`, order,
+      cels: saved.frames[0].cels.map((cel, index) => ({ ...cel, id: `cel-${order}-${index}` })),
+    }));
+    const sizes: number[][] = [];
+    const stop = effect(() => {
+      sizes.push([animationStore.frames.value.length, animationStore.cels.value.size]);
+    });
+    const initial = sizes[0];
+    try {
+      await projectStore.loadProject(saved);
+      await Promise.resolve();
+      expect(sizes).toEqual([initial, [60, 60 * saved.layers.length]]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('preserves the outgoing project when raster preparation fails', async () => {
+    const saved = await buildSampleProject();
+    const frames = animationStore.frames.value;
+    const cels = animationStore.cels.value;
+    const layers = layerStore.layers.value;
+    const colors = [...paletteStore.mainColors.value];
+    const success = vi.fn();
+    window.addEventListener('project-loaded', success);
+    mockedLoadImageDataToCanvas.mockRejectedValueOnce(new Error('Invalid PNG'));
+    try {
+      await expect(projectStore.loadProject(saved)).rejects.toThrow('Invalid PNG');
+      expect(animationStore.frames.value).toBe(frames);
+      expect(animationStore.cels.value).toBe(cels);
+      expect(layerStore.layers.value).toBe(layers);
+      expect(paletteStore.mainColors.value).toEqual(colors);
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('project-loaded', success);
+    }
+  });
+
+  it('rejects unavailable canvas allocation without changing the outgoing collections', async () => {
+    const saved = await buildSampleProject();
+    const frames = animationStore.frames.value;
+    const cels = animationStore.cels.value;
+    const colors = [...paletteStore.mainColors.value];
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValueOnce(null);
+    await expect(projectStore.loadProject(saved)).rejects.toThrow('Unable to prepare project canvas');
+    expect(animationStore.frames.value).toBe(frames);
+    expect(animationStore.cels.value).toBe(cels);
+    expect(paletteStore.mainColors.value).toEqual(colors);
+  });
 
   it('preserves project metadata, layers, frames, palette, and tags', async () => {
     const saved = await buildSampleProject();
@@ -661,13 +718,11 @@ describe('project save -> load -> save round-trip (structural)', () => {
 
     const remainingSharedFrame = fixture.context.animation.frames.value[0];
     if (!remainingSharedFrame) throw new Error('Expected a remaining shared frame');
-    const drawing = mockCanvasCloning();
-    const result = await executeTimelineProjectState(
+      const result = await executeTimelineProjectState(
       fixture.context,
       createCelUnlinkRequest(fixture.context, fixture.layerId, remainingSharedFrame.id),
     );
-    drawing.mockRestore();
-    expect(result.ok).toBe(true);
+      expect(result.ok).toBe(true);
     fixture.context.dispose();
   });
 

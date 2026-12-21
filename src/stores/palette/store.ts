@@ -499,7 +499,21 @@ class PaletteStore {
     );
   }
 
+  restorePaletteForLoad(colors: string[], entryIds?: string[]) {
+    this.applyPalette(colors, false, entryIds);
+  }
+
   setPalette(colors: string[], preserveSelection = false, entryIds?: string[]) {
+    this.applyPalette(colors, preserveSelection, entryIds);
+
+    this.events.dispatchEvent(
+      new CustomEvent('palette-replaced', {
+        detail: { skipRemap: true },
+      })
+    );
+  }
+
+  private applyPalette(colors: string[], preserveSelection: boolean, entryIds?: string[]) {
     this.replaceColors(colors.map(c => normalizeHex(c)), entryIds);
     this.clearAllNewFlags();
 
@@ -512,11 +526,6 @@ class PaletteStore {
 
     this.rebuildColorMap();
 
-    this.events.dispatchEvent(
-      new CustomEvent('palette-replaced', {
-        detail: { skipRemap: true },
-      })
-    );
   }
 
   // ==========================================

@@ -5,6 +5,7 @@
  * Delegates specialized operations to extracted modules.
  */
 
+import type { PreparedProjectAnimation } from '../../serialization/project-load';
 import { signal } from '../../core/signal';
 import type { Frame, Cel, OnionSkinSettings, FrameTag } from '../../types/animation';
 import type { Layer } from '../../types/layer';
@@ -173,6 +174,19 @@ class AnimationStore {
   getEditableCelCanvas(layerId: string, frameId: string): HTMLCanvasElement | undefined {
     this.ensureUnlinkedForEdit(layerId, frameId);
     return this.cels.value.get(getCelKey(layerId, frameId))?.canvas;
+  }
+
+  commitProjectLoad(prepared: PreparedProjectAnimation): void {
+    this.frames.value = prepared.frames;
+    this.cels.value = prepared.cels;
+    this.currentFrameId.value = prepared.currentFrameId;
+    this.fps.value = prepared.fps;
+    this.tags.value = prepared.tags;
+    this.layers.layers.value = this.layers.layers.value.map(layer => {
+      if (layer.type === 'reference') return layer;
+      const cel = prepared.cels.get(getCelKey(layer.id, prepared.currentFrameId));
+      return cel ? { ...layer, canvas: cel.canvas } : layer;
+    });
   }
 
   // ===== Frame Management =====
