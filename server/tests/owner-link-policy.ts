@@ -30,7 +30,13 @@ const origin = 'https://owner-sign-in.test';
 const denied = () => new APIError('FORBIDDEN', { code: 'link_denied', message: 'Link denied' });
 
 // This policy is a synthetic experiment. It is never mounted by the normal server.
-export function ownerLinkPolicy(initialProvider: string, initialSubject: string) {
+export function ownerLinkPolicy(
+  initialProvider: string,
+  initialSubject: string,
+  beforeWrite?: () => void
+) {
+  const linkStates = new Set<string>();
+  const provenStates = new Set<string>();
   const intents = new Map<string, Intent>();
   const completing = new Set<string>();
   const authorized = new WeakMap<object, Intent>();
@@ -61,6 +67,7 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
     const state = await generateState(ctx, {
       link: { userId: current.user.id, email: current.user.email },
     });
+    linkStates.add(state.state);
     const url = await provider.createAuthorizationURL({
       state: state.state,
       codeVerifier: state.codeVerifier,
@@ -91,7 +98,11 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
       if (!profile || subject === undefined || oauth?.providerId !== intent.provider)
         throw denied();
       if (intent.phase === 'existing') {
-        if (intent.provider !== initialProvider || String(subject) !== initialSubject)
+        if (
+          intent.owner !== 'owner-A' ||
+          intent.provider !== initialProvider ||
+          String(subject) !== initialSubject
+        )
           throw denied();
         intent.phase = 'choose';
       } else if (intent.phase === 'candidate') {
@@ -103,6 +114,8 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
         };
         intent.phase = 'confirm';
       } else throw denied();
+      const callbackState = ctx.query?.state;
+      if (typeof callbackState === 'string') provenStates.add(callbackState);
       return { error: 'link_pending' };
     } catch {
       return { error: 'link_denied' };
@@ -114,7 +127,7 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
       beginOwnerLink: createAuthEndpoint('/owner-link/begin', { method: 'POST' }, async (ctx) => {
         post(ctx);
         const current = await session(ctx);
-        if (completing.has(current.user.id)) throw denied();
+        if (current.user.id !== 'owner-A' || completing.has(current.user.id)) throw denied();
         const intent: Intent = {
           id: randomUUID(),
           owner: current.user.id,
@@ -204,24 +217,22 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
         }
       ),
     },
-    async onResponse(response) {
-      const location = response.headers.get('location');
-      if (!location) return;
-      const error = new URL(location, origin).searchParams.get('error');
-      if (!error) return;
-      if (error === 'link_pending' || error === 'link_denied') {
-        const headers = new Headers(response.headers);
-        headers.set(
-          'location',
-          origin + '/link-result?status=' + (error === 'link_pending' ? 'pending' : 'denied')
-        );
-        return { response: new Response(null, { status: 302, headers }) };
-      }
-    },
   };
+  function normalize(request: Request, response: Response): Response {
+    const url = new URL(request.url);
+    const state = url.searchParams.get('state');
+    if (!url.pathname.startsWith('/api/auth/callback/') || !state || !linkStates.has(state))
+      return response;
+    const pending = provenStates.delete(state);
+    const headers = new Headers(response.headers);
+    headers.set('location', origin + '/link-result?status=' + (pending ? 'pending' : 'denied'));
+    return new Response(null, { status: 302, headers });
+  }
+
   const beforeCreate: NonNullable<
     NonNullable<NonNullable<BetterAuthOptions['databaseHooks']>['account']>['create']
   >['before'] = async (account, ctx) => {
+    beforeWrite?.();
     if (!ctx) return false;
     const intent = authorized.get(ctx);
     if (!intent || Date.now() >= intent.deadline || linkedOwners.has(intent.owner)) return false;
@@ -240,5 +251,5 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
       return false;
     return { data: account };
   };
-  return { plugin, validate, beforeCreate };
+  return { plugin, validate, beforeCreate, normalize };
 }

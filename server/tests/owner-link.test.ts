@@ -31,10 +31,17 @@ for (const provider of providers) {
       );
       expect(f.identityState().bindings).toHaveLength(1);
     }
-    expect((await c.request('/api/auth/owner-link/preview')).status).toBe(200);
     const preview = (await (await c.request('/api/auth/owner-link/preview')).json()) as {
       intentId: string;
+      existing: { provider: string; subject: string };
+      candidate: { provider: string; subject: string };
     };
+    expect(
+      preview.existing.provider === provider && preview.existing.subject === subjects[provider]
+    ).toBe(true);
+    expect(
+      preview.candidate.provider === other && preview.candidate.subject === subjects[other]
+    ).toBe(true);
     const confirmed = await c.request('/api/auth/owner-link/confirm', {
       intentId: preview.intentId,
     });
@@ -131,12 +138,17 @@ it('rejects a callback from another session and consumes replayed state', async 
   const begin = await a.request('/api/auth/owner-link/candidate', {});
   const { url } = (await begin.json()) as { url: string };
   const state = new URL(url).searchParams.get('state')!;
-  await b.callback('github', state);
+  expect((await b.callback('github', state)).headers.get('location')).toBe(
+    'https://owner-sign-in.test/link-result?status=denied'
+  );
   expect(f.identityState().bindings).toHaveLength(1);
+  expect((await b.request('/api/auth/owner-link/preview')).status).toBe(403);
   // The initiating browser may finish its own pending callback, then cannot replay it.
   f.queueProfile('github');
   await a.callback('github', state);
-  await a.callback('github', state);
+  expect((await a.callback('github', state)).headers.get('location')).toBe(
+    'https://owner-sign-in.test/link-result?status=denied'
+  );
   expect(f.identityState().bindings).toHaveLength(1);
 });
 it('serializes competing candidates from separate owner sessions', async () => {
@@ -161,7 +173,14 @@ it('keeps direct linking disabled and refuses provider cancellation', async () =
   expect((await c.request('/api/auth/link-social', { provider: 'github' })).status).toBe(404);
   const response = await c.request('/api/auth/owner-link/begin', {});
   const { url } = (await response.json()) as { url: string };
-  await c.callback('google', new URL(url).searchParams.get('state')!, 'access_denied');
+  const canceled = await c.callback(
+    'google',
+    new URL(url).searchParams.get('state')!,
+    'access_denied'
+  );
+  expect(canceled.headers.get('location')).toBe(
+    'https://owner-sign-in.test/link-result?status=denied'
+  );
   expect((await c.request('/api/auth/owner-link/candidate', {})).status).toBe(403);
   expect(f.identityState().bindings).toHaveLength(1);
 });
@@ -174,7 +193,7 @@ it('refuses another owner’s subject without changing either binding', async ()
   const response = await c.request('/api/auth/owner-link/confirm', proof);
   expect(response.status).toBe(403);
   expect(await response.json()).toEqual({ code: 'link_denied', message: 'Link denied' });
-  expect(f.identityState().bindings).toEqual(before);
+  expect(JSON.stringify(f.identityState().bindings) === JSON.stringify(before)).toBe(true);
   const a = f.client(),
     b = f.client();
   await a.signIn('google');
@@ -194,8 +213,10 @@ it('refuses a candidate callback after switching to another owner in the same br
   await c.signIn('github', { subject: '98765', email: 'other@example.test' });
   const before = f.identityState().bindings;
   // A new sign-in replaces the state cookie, so the old callback must be rejected before provider transport.
-  await c.callback('github', state);
-  expect(f.identityState().bindings).toEqual(before);
+  expect((await c.callback('github', state)).headers.get('location')).toBe(
+    'https://owner-sign-in.test/link-result?status=denied'
+  );
+  expect(JSON.stringify(f.identityState().bindings) === JSON.stringify(before)).toBe(true);
   expect((await c.request('/api/auth/owner-link/confirm', { intentId: 'old' })).status).toBe(403);
 });
 it('revoked initiating session cannot confirm a pending proof', async () => {
@@ -219,7 +240,10 @@ for (const stage of ['begin', 'candidate'] as const) {
     const { url } = (await response.json()) as { url: string };
     const provider = stage === 'begin' ? 'google' : 'github';
     f.queueUnavailable(provider);
-    await c.callback(provider, new URL(url).searchParams.get('state')!);
+    const failed = await c.callback(provider, new URL(url).searchParams.get('state')!);
+    expect(failed.headers.get('location')).toBe(
+      'https://owner-sign-in.test/link-result?status=denied'
+    );
     expect(f.identityState().bindings).toHaveLength(1);
     expect((await c.request('/api/auth/owner-link/preview')).status).toBe(403);
     const fresh = f.client();
@@ -245,4 +269,64 @@ it('refuses an expired candidate callback before proof becomes confirmable', asy
   } finally {
     vi.useRealTimers();
   }
+});
+it('refuses expiry during the final create hook', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const start = Date.now();
+    const f = createOwnerSignInFixture(true, 'google', false, () =>
+        vi.setSystemTime(start + 300000)
+      ),
+      c = f.client();
+    await c.signIn('google');
+    await challenge(f, c, 'begin');
+    vi.setSystemTime(start + 100000);
+    await challenge(f, c, 'candidate');
+    vi.setSystemTime(start + 200000);
+    const proof = (await (await c.request('/api/auth/owner-link/preview')).json()) as {
+      intentId: string;
+    };
+    expect((await c.request('/api/auth/owner-link/confirm', proof)).status).toBe(403);
+    expect(f.identityState().bindings).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('does not renew the original deadline at later proofs or preview', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const f = createOwnerSignInFixture(true, 'google'),
+      c = f.client();
+    await c.signIn('google');
+    const start = Date.now();
+    await challenge(f, c, 'begin');
+    vi.setSystemTime(start + 100000);
+    await challenge(f, c, 'candidate');
+    vi.setSystemTime(start + 200000);
+    const proof = (await (await c.request('/api/auth/owner-link/preview')).json()) as {
+      intentId: string;
+    };
+    vi.setSystemTime(start + 300000);
+    expect((await c.request('/api/auth/owner-link/confirm', proof)).status).toBe(403);
+    expect(f.identityState().bindings).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('provider error text cannot claim a pending proof', async () => {
+  const f = createOwnerSignInFixture(true, 'google'),
+    c = f.client();
+  await c.signIn('google');
+  const response = await c.request('/api/auth/owner-link/begin', {});
+  const { url } = (await response.json()) as { url: string };
+  const result = await c.callback(
+    'google',
+    new URL(url).searchParams.get('state')!,
+    'link_pending'
+  );
+  expect(result.headers.get('location')).toBe(
+    'https://owner-sign-in.test/link-result?status=denied'
+  );
+  expect((await c.request('/api/auth/owner-link/preview')).status).toBe(403);
+  expect(f.identityState().bindings).toHaveLength(1);
 });

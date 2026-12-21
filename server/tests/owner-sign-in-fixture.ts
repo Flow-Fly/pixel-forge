@@ -39,7 +39,12 @@ const disabledPaths = [
 type Row = Record<string, unknown>;
 type Profile = { subject: string; email: string; name: string };
 
-export function createOwnerSignInFixture(enrolled = true, linking?: Provider, conflict = false) {
+export function createOwnerSignInFixture(
+  enrolled = true,
+  linking?: Provider,
+  conflict = false,
+  beforeLinkWrite?: () => void
+) {
   const now = new Date();
   const database: Record<string, Row[]> = {
     user: enrolled
@@ -112,7 +117,7 @@ export function createOwnerSignInFixture(enrolled = true, linking?: Provider, co
     expect(consoleCalls, 'unexpected console output count').toBe(0);
   });
 
-  const policy = linking ? ownerLinkPolicy(linking, subjects[linking]) : undefined;
+  const policy = linking ? ownerLinkPolicy(linking, subjects[linking], beforeLinkWrite) : undefined;
   const auth = betterAuth({
     baseURL: origin,
     secret: randomBytes(32).toString('hex'),
@@ -166,7 +171,10 @@ export function createOwnerSignInFixture(enrolled = true, linking?: Provider, co
     },
   });
   const app = new Hono();
-  app.all('/api/auth/*', (context) => auth.handler(context.req.raw));
+  app.all('/api/auth/*', async (context) => {
+    const response = await auth.handler(context.req.raw);
+    return policy ? policy.normalize(context.req.raw, response) : response;
+  });
 
   function queueProfile(provider: Provider, changes: Partial<Profile> = {}) {
     const profile = {

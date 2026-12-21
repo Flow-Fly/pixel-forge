@@ -12,4 +12,6 @@ The failure suite covers cancellation, expiry at exactly five minutes, acceptanc
 
 Memory-adapter serialization is not a database isolation proof. Real provider reauthentication prompts, production session lifetimes, database uniqueness, deployment and owner interface remain unproven. The synthetic provider proves a new callback in each phase but does not demonstrate a real human repeating provider authentication. Neither cloud access nor editor authority is granted.
 
-The public callback paths supplied by the framework may emit its ordinary error redirects before the policy hook is reached. Ordinary admission privacy regressions remain unchanged. The pending-candidate proof lives in process memory for this test only.
+The Hono test boundary normalizes responses only for callback states issued by the link policy. A successful validation hook marks that single state as pending for the immediate response. Provider-supplied error text never selects pending. All other callbacks for a recognized linking state get the same fixed denial with cookie cleanup preserved. Ordinary admission privacy regressions remain unchanged. Provider profiles and codes are never included in assertion differences. The pending proof and state inventory live in process memory for this test only.
+
+An optional test-only callback advances the fake clock at the final create hook. It demonstrates that confirmation begun before expiry cannot write after the original deadline. This hook controls the clock only and never manufactures a session or persistence result.
