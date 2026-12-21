@@ -1,8 +1,17 @@
 import { effect } from '../../../core/signal';
 import { compositeFrame } from '../../../utils/canvas-utils';
 import { html, css } from 'lit';
+import { classMap } from 'lit/directives/class-map.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
+import {
+  FRAME_WIDTH,
+  timelineColumns,
+  windowSlots,
+  type TimelineColumn,
+  type TimelineWindow,
+} from '../timeline-window';
 import { BaseComponent } from '../../../core/base-component';
 import { defaultProjectContext, type ProjectContext } from '../../../stores/project-context';
 import { ReorderFrameCommand } from '../../../commands/animation-commands';
@@ -16,11 +25,12 @@ export class PFTimelineFrameCells extends BaseComponent {
     }
 
     .frames {
-      display: contents;
+      display: flex;
+      flex: none;
     }
 
     .frame-cell {
-      width: 32px;
+      width: ${FRAME_WIDTH}px;
       height: 64px;
       flex-direction: column;
       gap: 8px;
@@ -221,6 +231,7 @@ export class PFTimelineFrameCells extends BaseComponent {
     }
   `;
 
+  @property({ attribute: false }) frameWindow?: TimelineWindow;
   @property({ attribute: false }) sharedFrameIds: ReadonlySet<string> = new Set();
 
   @state() private draggedFrameIndex: number | null = null;
@@ -234,8 +245,8 @@ export class PFTimelineFrameCells extends BaseComponent {
   private previews = new Map<string, HTMLCanvasElement>();
   private previewCells: HTMLElement[] = [];
   private focusId: string | null = null;
-  private poseScrollLeft: number | null = null;
-  private focusScroll: { target: HTMLButtonElement; scrollLeft: number } | null = null;
+  private pendingFocus = false;
+  private focusScroll: { frameId: string | null; scrollLeft: number } | null = null;
 
   protected firstUpdated() {
     this.viewport = (this.getRootNode() as ShadowRoot).host?.parentElement;
@@ -246,6 +257,12 @@ export class PFTimelineFrameCells extends BaseComponent {
   }
 
   protected updated() {
+    if (this.pendingFocus) {
+      this.pendingFocus = false;
+      this.renderRoot
+        .querySelector<HTMLButtonElement>('button[tabindex="0"]')
+        ?.focus({ preventScroll: true });
+    }
     this.previewCells = [...this.renderRoot.querySelectorAll<HTMLElement>('.preview')];
     this.schedulePreviews();
   }
@@ -253,6 +270,7 @@ export class PFTimelineFrameCells extends BaseComponent {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.focusScroll = null;
+    this.pendingFocus = false;
     this.context.animation.previewFrameId.value = null;
     this.viewport?.removeEventListener('scroll', this.handleViewportScroll);
     this.resizeObserver?.disconnect();
@@ -263,27 +281,41 @@ export class PFTimelineFrameCells extends BaseComponent {
   }
 
   private handleViewportScroll = () => {
-    const poseScrollLeft = this.poseScrollLeft;
-    this.poseScrollLeft = null;
-    if (poseScrollLeft !== null && this.viewport?.scrollLeft === poseScrollLeft) {
-      this.schedulePreviews();
-      return;
-    }
-    const focusScroll = this.focusScroll;
+    const reveal = this.focusScroll;
     this.focusScroll = null;
-    if (
-      focusScroll &&
-      this.viewport?.scrollLeft === focusScroll.scrollLeft &&
-      this.shadowRoot?.activeElement === focusScroll.target
-    ) {
-      const frameId = focusScroll.target.dataset.frameId!;
-      const index = this.context.animation.frames.value.findIndex((frame) => frame.id === frameId);
-      this.showFrameMetadata(focusScroll.target, frameId, index);
-    } else {
-      this.handleMouseLeave();
-    }
     this.schedulePreviews();
+    if (reveal && this.viewport?.scrollLeft === reveal.scrollLeft) {
+      // A pose shortcut outside the header reveals the playhead without stealing focus.
+      if (!reveal.frameId) return;
+      const target = this.renderRoot.querySelector<HTMLButtonElement>('button:focus');
+      const column = this.view.columns[Number(target?.dataset.column)];
+      if (target && column?.frame.id === reveal.frameId) {
+        this.showFrameMetadata(target, reveal.frameId, column.index);
+        return;
+      }
+    }
+    this.handleMouseLeave();
   };
+
+  private getPreviewCanvas(frameId: string, context: ProjectContext) {
+    const cached = this.previews.get(frameId);
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    const width = context.project.width.value;
+    const height = context.project.height.value;
+    const scale = Math.min(1, 64 / Math.max(width, height));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.scale(canvas.width / width, canvas.height / height);
+      compositeFrame(frameId, ctx, { context });
+    }
+    this.previews.set(frameId, canvas);
+    return canvas;
+  }
 
   private schedulePreviews = () => {
     if (this.pendingDraw || !this.isConnected) return;
@@ -292,34 +324,18 @@ export class PFTimelineFrameCells extends BaseComponent {
       this.pendingDraw = 0;
       if (context !== this.context || !this.viewport) return;
       const cells = this.previewCells;
-      const start = Math.max(0, Math.floor(this.viewport.scrollLeft / 32) - 4);
-      const end = Math.min(
-        cells.length,
-        Math.ceil((this.viewport.scrollLeft + this.viewport.clientWidth) / 32) + 4
-      );
+      const start = Math.max(0, Math.floor(this.viewport.scrollLeft / FRAME_WIDTH) - 4);
+      const end =
+        Math.ceil((this.viewport.scrollLeft + this.viewport.clientWidth) / FRAME_WIDTH) + 4;
       const retained = new Set<string>();
-      for (let index = start; index < end; index++) {
-        const cell = cells[index];
-        const left = index * 32 - this.viewport.scrollLeft;
+      for (const cell of cells) {
+        const column = Number(cell.parentElement!.dataset.column);
+        if (column < start || column >= end) continue;
+        const left = column * FRAME_WIDTH - this.viewport.scrollLeft;
         cell.style.transformOrigin = previewTransformOrigin(left, this.viewport.clientWidth);
         const frameId = cell.dataset.frameId!;
         retained.add(frameId);
-        let canvas = this.previews.get(frameId);
-        if (!canvas) {
-          canvas = document.createElement('canvas');
-          const width = context.project.width.value;
-          const height = context.project.height.value;
-          const scale = Math.min(1, 64 / Math.max(width, height));
-          canvas.width = Math.max(1, Math.round(width * scale));
-          canvas.height = Math.max(1, Math.round(height * scale));
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.scale(canvas.width / width, canvas.height / height);
-            compositeFrame(frameId, ctx, { context });
-          }
-          this.previews.set(frameId, canvas);
-        }
+        const canvas = this.getPreviewCanvas(frameId, context);
         if (canvas.parentElement !== cell) cell.replaceChildren(canvas);
       }
       for (const [id, canvas] of this.previews) {
@@ -340,42 +356,55 @@ export class PFTimelineFrameCells extends BaseComponent {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' '].includes(event.key)) {
       event.stopPropagation();
     }
-    const buttons = [...this.renderRoot.querySelectorAll<HTMLButtonElement>('button')];
-    const current = buttons.indexOf(event.currentTarget as HTMLButtonElement);
-    let next = current;
-    if (event.key === 'ArrowLeft') next = Math.max(0, current - 1);
-    else if (event.key === 'ArrowRight') next = Math.min(buttons.length - 1, current + 1);
+    const position = Number((event.currentTarget as HTMLButtonElement).dataset.column);
+    const columns = this.view.columns;
+    let next: number;
+    if (event.key === 'ArrowLeft') next = Math.max(0, position - 1);
+    else if (event.key === 'ArrowRight') next = Math.min(columns.length - 1, position + 1);
     else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = buttons.length - 1;
+    else if (event.key === 'End') next = columns.length - 1;
     else return;
     event.preventDefault();
-    buttons.forEach((button, index) => {
-      button.tabIndex = index === next ? 0 : -1;
-    });
-    this.focusId = buttons[next].dataset.frameId!;
-    buttons[next].focus({ preventScroll: true });
+    this.revealColumn(columns[next], true);
+  }
+
+  private revealColumn(column: TimelineColumn, focus: boolean) {
     const previousScroll = this.viewport?.scrollLeft;
+    if (focus) {
+      this.focusId = column.frame.id;
+      const button = this.renderRoot.querySelector<HTMLButtonElement>(
+        `button[data-column="${column.position}"]`
+      );
+      // Mounted destinations focus immediately. For a jump, render the new tab stop first.
+      this.pendingFocus = !button;
+      button?.focus({ preventScroll: true });
+      this.requestUpdate();
+    }
     this.dispatchEvent(
       new CustomEvent('frame-focus-scroll', {
-        detail: { column: next },
+        detail: { column: column.position },
         bubbles: true,
         composed: true,
       })
     );
-    this.focusScroll =
-      this.viewport && previousScroll !== this.viewport.scrollLeft
-        ? { target: buttons[next], scrollLeft: this.viewport.scrollLeft }
-        : null;
+    if (this.viewport && previousScroll !== this.viewport.scrollLeft) {
+      this.focusScroll = {
+        frameId: focus ? column.frame.id : null,
+        scrollLeft: this.viewport.scrollLeft,
+      };
+    }
   }
 
   connectedCallback() {
     super.connectedCallback();
     if (this.hasUpdated) this.firstUpdated();
     this.subscribeToActiveProjectContext((context) => {
+      this.renderRoot.querySelector<HTMLButtonElement>('button:focus')?.blur();
       this.context = context;
       this.focusId = null;
       this.focusScroll = null;
-      this.poseScrollLeft = null;
+      this.pendingFocus = false;
+      this.handleDragEnd();
       this.requestUpdate();
       const stopPreviews = effect(() => {
         void context.project.revision.value;
@@ -421,25 +450,25 @@ export class PFTimelineFrameCells extends BaseComponent {
     });
   }
 
+  private get view(): TimelineWindow {
+    if (this.frameWindow) return this.frameWindow;
+    const { frames, tags } = this.context.animation;
+    return {
+      columns: timelineColumns(frames.value, tags.value),
+      start: 0,
+      end: frames.value.length,
+    };
+  }
+
   private revealPose(frameId: string) {
-    const frames = this.context.animation.frames.value;
-    const tags = this.context.animation.tags.value;
-    let index = frames.findIndex(frame => frame.id === frameId);
-    while (index > 0 && this.isFrameHidden(index, tags)) index--;
-    const buttons = [...this.renderRoot.querySelectorAll<HTMLButtonElement>('button')];
-    const column = buttons.findIndex(button => button.dataset.frameId === frames[index]?.id);
-    if (column < 0) return;
-    if (this.shadowRoot?.activeElement) {
-      buttons.forEach((button, offset) => { button.tabIndex = offset === column ? 0 : -1; });
-      this.focusId = buttons[column].dataset.frameId!;
-      buttons[column].focus({ preventScroll: true });
-    }
-    const previousScroll = this.viewport?.scrollLeft;
-    this.dispatchEvent(new CustomEvent('frame-focus-scroll', {
-      detail: { column }, bubbles: true, composed: true,
-    }));
-    this.poseScrollLeft = this.viewport && previousScroll !== this.viewport.scrollLeft
-      ? this.viewport.scrollLeft : null;
+    const { frames } = this.context.animation;
+    const index = frames.value.findIndex((frame) => frame.id === frameId);
+    if (index < 0) return;
+    const columns = this.view.columns;
+    const column = columns.find(
+      ({ position }) => (columns[position + 1]?.index ?? frames.value.length) > index
+    );
+    if (column) this.revealColumn(column, !!this.renderRoot.querySelector('button:focus'));
   }
 
   private selectFrame(frameId: string) {
@@ -464,7 +493,10 @@ export class PFTimelineFrameCells extends BaseComponent {
     const target = e.currentTarget as HTMLElement;
     const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matches;
     if (e.type === 'mouseenter' && !finePointer) return;
-    if (e.type === 'focus' && !target.matches(':focus-visible')) return;
+    if (e.type === 'focus') {
+      this.focusId = frameId;
+      if (!target.matches(':focus-visible')) return;
+    }
     this.showFrameMetadata(target, frameId, frameIndex);
   }
 
@@ -574,21 +606,13 @@ export class PFTimelineFrameCells extends BaseComponent {
     return null;
   }
 
-  private getSharedImpact(frames: Frame[], tags: FrameTag[]): Map<string, string> {
-    if (this.sharedFrameIds.size === 0) return new Map();
-    const sharedImpact = new Map<string, number[]>();
-    let representative = '';
-    frames.forEach((frame, index) => {
-      if (!this.isFrameHidden(index, tags)) representative = frame.id;
-      if (!this.sharedFrameIds.has(frame.id)) return;
-      const numbers = sharedImpact.get(representative) ?? [];
-      numbers.push(index + 1);
-      sharedImpact.set(representative, numbers);
-    });
-
-    return new Map([...sharedImpact].map(([frameId, numbers]) => [
-      frameId, `Shared cel affects frames ${numbers.join(', ')}.`,
-    ]));
+  private getSharedImpact(frames: Frame[], start: number, end: number) {
+    if (!this.sharedFrameIds.size) return undefined;
+    const numbers: number[] = [];
+    for (let index = start; index < end; index++) {
+      if (frames[index] && this.sharedFrameIds.has(frames[index].id)) numbers.push(index + 1);
+    }
+    return numbers.length ? `Shared cel affects frames ${numbers.join(', ')}.` : undefined;
   }
 
   render() {
@@ -596,65 +620,77 @@ export class PFTimelineFrameCells extends BaseComponent {
     const frames = animation.frames.value;
     const currentFrameId = animation.currentFrameId.value;
     const tags = animation.tags.value;
+    const view = this.view;
+    const { columns } = view;
+    const active = columns.find((column) => column.frame.id === currentFrameId);
+    const tab = columns.find((column) => column.frame.id === this.focusId) ?? active ?? columns[0];
+    const pins = tab ? [tab.position] : [];
+    if (active) pins.push(active.position);
+    if (this.draggedFrameIndex !== null) {
+      pins.push(columns.findIndex((column) => column.index === this.draggedFrameIndex));
+    }
+    const slots = windowSlots(view, pins);
+    return html`<span class="frames" style="width: ${columns.length * FRAME_WIDTH}px">
+      ${repeat(
+        slots,
+        (slot) => slot.frame.id,
+        ({ frame, index, position, gap }) => {
+          const end = columns[position + 1]?.index ?? frames.length;
+          const affectedFrames = this.getSharedImpact(frames, index, end);
+          const isDragging = this.draggedFrameIndex === index;
+          const dragOverClass = this.getDragOverClass(index);
+          const tagColor = this.getTagColorForFrame(index, tags);
+          const hasTint = tagColor !== null;
 
-    const sharedImpact = this.getSharedImpact(frames, tags);
-
-    const visibleFrames = frames.filter((_, index) => !this.isFrameHidden(index, tags));
-    const tabId = visibleFrames.some((frame) => frame.id === this.focusId)
-      ? this.focusId
-      : (visibleFrames.find((frame) => frame.id === currentFrameId)?.id ?? visibleFrames[0]?.id);
-    return html`<span class="frames">
-      ${frames.map((frame, index) => {
-        // Skip frames that are hidden (inside collapsed tags)
-        if (this.isFrameHidden(index, tags)) {
-          return '';
+          return html`
+            <button
+              type="button"
+              data-frame-id=${frame.id}
+              data-column=${position}
+              tabindex=${position === tab?.position ? 0 : -1}
+              aria-label=${`Frame ${index + 1}, ${frame.duration} milliseconds`}
+              aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
+              aria-pressed=${frame.id === currentFrameId}
+              aria-description=${ifDefined(affectedFrames)}
+              @keydown=${this.routeKeyDown}
+              @focus=${(e: FocusEvent) => this.handleMouseEnter(e, frame.id, index)}
+              @blur=${this.handleMouseLeave}
+              class=${classMap({
+                'frame-cell': true,
+                tick: index === 0 || (index + 1) % 5 === 0,
+                active: frame.id === currentFrameId,
+                dragging: isDragging,
+                'drag-over-left': dragOverClass === 'drag-over-left',
+                'drag-over-right': dragOverClass === 'drag-over-right',
+                'tag-tinted': hasTint,
+              })}
+              style="margin-inline-start: ${gap}px; ${hasTint ? `--tag-tint-color: ${tagColor}` : ''}"
+              @click=${() => {
+                this.focusId = frame.id;
+                this.selectFrame(frame.id);
+              }}
+              @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, frame.id, index)}
+              @mouseenter=${(e: MouseEvent) => this.handleMouseEnter(e, frame.id, index)}
+              @mouseleave=${this.handleMouseLeave}
+              draggable="true"
+              @dragstart=${(e: DragEvent) => this.handleDragStart(index, e)}
+              @dragend=${this.handleDragEnd}
+              @dragover=${(e: DragEvent) => this.handleDragOver(index, e)}
+              @dragleave=${this.handleDragLeave}
+              @drop=${(e: DragEvent) => this.handleDrop(index, e)}
+            >
+              <span class="frame-number">${index + 1}</span>
+              <span class="preview" data-frame-id=${frame.id} aria-hidden="true"></span>
+            </button>
+          `;
         }
-
-        const affectedFrames = sharedImpact.get(frame.id);
-        const isDragging = this.draggedFrameIndex === index;
-        const dragOverClass = this.getDragOverClass(index);
-        const tagColor = this.getTagColorForFrame(index, tags);
-        const hasTint = tagColor !== null;
-
-        return html`
-          <button
-            type="button"
-            data-frame-id=${frame.id}
-            tabindex=${frame.id === tabId ? 0 : -1}
-            aria-label=${`Frame ${index + 1}, ${frame.duration} milliseconds`}
-            aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
-            aria-pressed=${frame.id === currentFrameId}
-            aria-description=${ifDefined(affectedFrames)}
-            @keydown=${this.routeKeyDown}
-            @focus=${(e: FocusEvent) => this.handleMouseEnter(e, frame.id, index)}
-            @blur=${this.handleMouseLeave}
-            class="frame-cell ${index === 0 || (index + 1) % 5 === 0 ? 'tick' : ''} ${frame.id === currentFrameId ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${dragOverClass} ${hasTint ? 'tag-tinted' : ''}"
-            style="${hasTint ? `--tag-tint-color: ${tagColor}` : ''}"
-            @click=${() => {
-              this.focusId = frame.id;
-              this.selectFrame(frame.id);
-            }}
-            @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, frame.id, index)}
-            @mouseenter=${(e: MouseEvent) => this.handleMouseEnter(e, frame.id, index)}
-            @mouseleave=${this.handleMouseLeave}
-            draggable="true"
-            @dragstart=${(e: DragEvent) => this.handleDragStart(index, e)}
-            @dragend=${this.handleDragEnd}
-            @dragover=${(e: DragEvent) => this.handleDragOver(index, e)}
-            @dragleave=${this.handleDragLeave}
-            @drop=${(e: DragEvent) => this.handleDrop(index, e)}
-          >
-            <span class="frame-number">${index + 1}</span>
-            <span class="preview" data-frame-id=${frame.id} aria-hidden="true"></span>
-          </button>
-        `;
-      })}
+      )}
     </span>`;
   }
 }
 
 function previewTransformOrigin(left: number, viewportWidth: number): string {
   if (left < 12) return 'left center';
-  if (left + 32 > viewportWidth - 12) return 'right center';
+  if (left + FRAME_WIDTH > viewportWidth - 12) return 'right center';
   return 'center';
 }

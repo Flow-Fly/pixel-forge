@@ -1,6 +1,14 @@
 import { css, html, nothing } from 'lit';
-import { customElement, query } from 'lit/decorators.js';
+import { customElement, property, query } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
+import { repeat } from 'lit/directives/repeat.js';
+import {
+  FRAME_WIDTH,
+  timelineColumns,
+  windowSlots,
+  type TimelineSlot,
+  type TimelineWindow,
+} from './timeline-window';
 import { BaseComponent } from '../../core/base-component';
 import { defaultProjectContext } from '../../stores/project-context';
 import { SetCelOpacityCommand } from '../../commands/cel-opacity-command';
@@ -44,6 +52,8 @@ type CelPresentation = {
 
 @customElement('pf-timeline-grid')
 export class PFTimelineGrid extends BaseComponent {
+  @property({ attribute: false }) frameWindow?: TimelineWindow;
+
   static styles = css`
     :host {
       display: flex;
@@ -57,7 +67,7 @@ export class PFTimelineGrid extends BaseComponent {
     }
 
     .cel {
-      width: 32px;
+      width: ${FRAME_WIDTH}px;
       height: 100%;
       flex-shrink: 0;
       padding: 0;
@@ -209,6 +219,7 @@ export class PFTimelineGrid extends BaseComponent {
   connectedCallback() {
     super.connectedCallback();
     this.subscribeToActiveProjectContext((context) => {
+      this.renderRoot.querySelector<HTMLButtonElement>('button:focus')?.blur();
       this.context = context;
       this.requestUpdate();
     });
@@ -396,87 +407,57 @@ export class PFTimelineGrid extends BaseComponent {
     return { inPreview: false, color: null };
   }
 
-  /**
-   * Build a map of frame index to collapsed tag (if any).
-   * For collapsed tags, only the first frame should be rendered,
-   * subsequent frames in the range are hidden.
-   */
-  private getFrameRenderInfo(
-    tags: FrameTag[],
-    totalFrames: number
-  ): Map<number, { tag: FrameTag | null; isFirstOfCollapsed: boolean; isHidden: boolean }> {
-    const info = new Map<
-      number,
-      { tag: FrameTag | null; isFirstOfCollapsed: boolean; isHidden: boolean }
-    >();
-
-    // Initialize all frames as normal (not hidden, no tag)
-    for (let i = 0; i < totalFrames; i++) {
-      info.set(i, { tag: null, isFirstOfCollapsed: false, isHidden: false });
+  // Preserve native Tab order across rows and around a focused cel left behind by a scroll.
+  // A collapsed tag is one visual column, but it does not contain a focusable cel.
+  private celSlots(view: TimelineWindow) {
+    const { columns } = view;
+    const nextButton = (index: number, step: number) => {
+      while (columns[index]?.collapsedTag) index += step;
+      return index;
+    };
+    // The final column also sets the scroll extent when the timeline ends in a collapsed tag.
+    const last = columns.length - 1;
+    const playhead = this.context.animation.currentFrameId.value;
+    const active = columns.findIndex((column) => column.frame.id === playhead);
+    const pins = [nextButton(0, 1), nextButton(last, -1), last, active];
+    const focused = this.renderRoot.querySelector<HTMLButtonElement>('button.cel:focus');
+    if (focused?.dataset.frameId) {
+      const current = columns.findIndex((column) => column.frame.id === focused.dataset.frameId);
+      pins.push(nextButton(current - 1, -1), current, nextButton(current + 1, 1));
     }
+    return windowSlots(view, pins);
+  }
 
-    // Mark frames that are in collapsed tags
-    for (const tag of tags) {
-      if (tag.collapsed) {
-        for (let i = tag.startFrameIndex; i <= tag.endFrameIndex; i++) {
-          if (i === tag.startFrameIndex) {
-            // First frame of collapsed tag is rendered as the collapsed cell
-            info.set(i, { tag, isFirstOfCollapsed: true, isHidden: false });
-          } else {
-            // Other frames in the collapsed tag are hidden
-            info.set(i, { tag, isFirstOfCollapsed: false, isHidden: true });
-          }
-        }
-      }
-    }
-
-    return info;
+  private handleRowFocus() {
+    // Mount neighbors before the next native Tab, even with preventScroll focus.
+    if (this.frameWindow) this.requestUpdate();
   }
 
   private renderLayerRow(
     layer: Layer,
-    frames: Frame[],
-    frameRenderInfo: Map<
-      number,
-      { tag: FrameTag | null; isFirstOfCollapsed: boolean; isHidden: boolean }
-    >,
+    slots: TimelineSlot[],
     tags: FrameTag[],
-    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
+    sharedCels: ReadonlyMap<string, SharedCelPresentation>
   ) {
     return html`
-      <div class="grid-row">
-        ${frames.map((frame, frameIndex) =>
-          this.renderFrameCell(layer, frame, frameIndex, frameRenderInfo, tags, sharedCels)
+      <div class="grid-row" @focusin=${this.handleRowFocus}>
+        ${repeat(
+          slots,
+          (slot) => slot.frame.id,
+          (slot) =>
+            slot.collapsedTag
+              ? this.renderCollapsedTagCell(slot.collapsedTag, slot.gap)
+              : this.renderNormalCel(layer, slot, tags, sharedCels)
         )}
       </div>
     `;
   }
 
-  private renderFrameCell(
-    layer: Layer,
-    frame: Frame,
-    frameIndex: number,
-    frameRenderInfo: Map<
-      number,
-      { tag: FrameTag | null; isFirstOfCollapsed: boolean; isHidden: boolean }
-    >,
-    tags: FrameTag[],
-    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
-  ) {
-    const renderInfo = frameRenderInfo.get(frameIndex);
-
-    if (renderInfo?.isHidden) return '';
-    if (renderInfo?.isFirstOfCollapsed && renderInfo.tag) {
-      return this.renderCollapsedTagCell(renderInfo.tag);
-    }
-
-    return this.renderNormalCel(layer, frame, frameIndex, tags, sharedCels);
-  }
-
-  private renderCollapsedTagCell(tag: FrameTag) {
+  private renderCollapsedTagCell(tag: FrameTag, gap: number) {
     return html`
       <div
         class="cel collapsed-tag"
+        style="margin-inline-start: ${gap}px"
         @click=${() => this.handleCollapsedTagClick(tag)}
         title="${tag.name} - Click to expand"
       >
@@ -487,10 +468,9 @@ export class PFTimelineGrid extends BaseComponent {
 
   private renderNormalCel(
     layer: Layer,
-    frame: Frame,
-    frameIndex: number,
+    { frame, index: frameIndex, gap }: TimelineSlot,
     tags: FrameTag[],
-    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
+    sharedCels: ReadonlyMap<string, SharedCelPresentation>
   ) {
     const animation = this.context.animation;
     const presentation = this.getCelPresentation(layer, frame, frameIndex, tags, sharedCels);
@@ -512,9 +492,7 @@ export class PFTimelineGrid extends BaseComponent {
       presentation.hasTint,
       presentation.tagColor,
       presentation.link.isLinked,
-      presentation.link.isHardLinked
-        ? presentation.link.linkColor
-        : 'var(--pf-color-text-muted)',
+      presentation.link.isHardLinked ? presentation.link.linkColor : 'var(--pf-color-text-muted)',
       presentation.hasResizePreview,
       presentation.resizePreviewColor
     );
@@ -528,7 +506,8 @@ export class PFTimelineGrid extends BaseComponent {
       <button
         type="button"
         class=${classMap(celClasses)}
-        style="${style}"
+        data-frame-id=${frame.id}
+        style="margin-inline-start: ${gap}px; ${style}"
         aria-label=${accessibleName}
         aria-current=${isActive ? 'true' : nothing}
         aria-pressed=${String(isSelected)}
@@ -640,11 +619,20 @@ export class PFTimelineGrid extends BaseComponent {
     const animation = this.context.animation;
     const frames = animation.frames.value;
     const tags = animation.tags.value;
-    const frameRenderInfo = this.getFrameRenderInfo(tags, frames.length);
+    const view = this.frameWindow ?? {
+      columns: timelineColumns(frames, tags),
+      start: 0,
+      end: frames.length,
+    };
+    const slots = this.celSlots(view);
     const sharedCels = buildSharedCelPresentationIndex(this.context);
 
     return html`
-      ${layers.map((layer) => this.renderLayerRow(layer, frames, frameRenderInfo, tags, sharedCels))}
+      ${repeat(
+        layers,
+        (layer) => layer.id,
+        (layer) => this.renderLayerRow(layer, slots, tags, sharedCels)
+      )}
       <pf-context-menu></pf-context-menu>
       <pf-timeline-tooltip></pf-timeline-tooltip>
     `;
