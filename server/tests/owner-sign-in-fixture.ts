@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { Hono } from 'hono';
+import { ownerLinkPolicy } from './owner-link-policy.js';
 import { expect, onTestFinished, vi } from 'vitest';
 
 export type Provider = 'google' | 'github';
@@ -38,7 +39,12 @@ const disabledPaths = [
 type Row = Record<string, unknown>;
 type Profile = { subject: string; email: string; name: string };
 
-export function createOwnerSignInFixture(enrolled = true) {
+export function createOwnerSignInFixture(
+  enrolled = true,
+  linking?: Provider,
+  conflict = false,
+  beforeLinkWrite?: () => void
+) {
   const now = new Date();
   const database: Record<string, Row[]> = {
     user: enrolled
@@ -54,7 +60,7 @@ export function createOwnerSignInFixture(enrolled = true) {
         ]
       : [],
     account: enrolled
-      ? providers.map((providerId) => ({
+      ? (linking ? [linking] : providers).map((providerId) => ({
           id: `binding-${providerId}`,
           providerId,
           accountId: subjects[providerId],
@@ -66,6 +72,24 @@ export function createOwnerSignInFixture(enrolled = true) {
     session: [],
     verification: [],
   };
+  if (conflict) {
+    database.user.push({
+      id: 'owner-B',
+      email: 'other@example.test',
+      name: 'Synthetic other',
+      emailVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    database.account.push({
+      id: 'other-binding',
+      providerId: 'github',
+      accountId: '98765',
+      userId: 'owner-B',
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
   const pending: Array<{ url: string; method: string; response: Response }> = [];
   let unexpectedCalls = 0;
   let consoleCalls = 0;
@@ -93,6 +117,7 @@ export function createOwnerSignInFixture(enrolled = true) {
     expect(consoleCalls, 'unexpected console output count').toBe(0);
   });
 
+  const policy = linking ? ownerLinkPolicy(linking, subjects[linking], beforeLinkWrite) : undefined;
   const auth = betterAuth({
     baseURL: origin,
     secret: randomBytes(32).toString('hex'),
@@ -101,9 +126,18 @@ export function createOwnerSignInFixture(enrolled = true) {
     telemetry: { enabled: false },
     logger: { disabled: true },
     emailAndPassword: { enabled: false },
-    account: { accountLinking: { enabled: false, disableImplicitLinking: true } },
+    account: {
+      accountLinking: {
+        enabled: Boolean(linking),
+        disableImplicitLinking: true,
+        allowDifferentEmails: Boolean(linking),
+      },
+    },
+    databaseHooks: policy ? { account: { create: { before: policy.beforeCreate } } } : undefined,
+    user: policy ? { validateUserInfo: policy.validate } : undefined,
     disabledPaths,
     plugins: [
+      ...(policy ? [policy.plugin] : []),
       {
         id: 'private-owner-admission',
         async onResponse(response) {
@@ -137,7 +171,10 @@ export function createOwnerSignInFixture(enrolled = true) {
     },
   });
   const app = new Hono();
-  app.all('/api/auth/*', (context) => auth.handler(context.req.raw));
+  app.all('/api/auth/*', async (context) => {
+    const response = await auth.handler(context.req.raw);
+    return policy ? policy.normalize(context.req.raw, response) : response;
+  });
 
   function queueProfile(provider: Provider, changes: Partial<Profile> = {}) {
     const profile = {
@@ -298,5 +335,5 @@ export function createOwnerSignInFixture(enrolled = true) {
       sessions: database.session.length,
     };
   }
-  return { client, identityState, app, queueUnavailable };
+  return { client, identityState, app, queueUnavailable, queueProfile };
 }
