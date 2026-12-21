@@ -87,8 +87,7 @@ export class ProjectLibraryService {
   }
 
   /** Persist an imported project under a fresh identity without opening it. */
-  async importProjectFile(project: ProjectFileInput): Promise<string> {
-    const id = uuidv4();
+  async importProjectFile(project: ProjectFileInput, id = uuidv4()): Promise<string> {
     const canonicalProject = decodeProjectFile(structuredClone(project));
 
     await this.repository.create(id, {
@@ -96,6 +95,10 @@ export class ProjectLibraryService {
       version: PROJECT_VERSION,
     });
     return id;
+  }
+
+  async inspectImportedProject(id: string): Promise<void> {
+    await this.repository.load(id);
   }
 
   async duplicateProject(id: string): Promise<string> {

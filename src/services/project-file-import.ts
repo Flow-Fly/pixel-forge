@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from 'uuid';
+import { importCompressedProject, ImportCommitUncertainError } from './project-file-import-client';
 import {
   decodeProjectFileWithDiagnostics,
   type ProjectFileDecodeResult,
@@ -9,7 +11,8 @@ import { workspaceStore, type WorkspaceStore } from '../stores/workspace';
 import { createProjectContext } from '../stores/project-context';
 import { productTelemetry, type TelemetryClient } from './telemetry';
 
-type ImportProjectLibrary = Pick<ProjectLibraryService, 'deleteProject' | 'importProjectFile'>;
+type ImportProjectLibrary = Pick<ProjectLibraryService, 'deleteProject' | 'importProjectFile'> &
+  Partial<Pick<ProjectLibraryService, 'inspectImportedProject'>>;
 type ImportWorkspace = Pick<WorkspaceStore, 'openProject'>;
 
 export interface ProjectFileImportResult {
@@ -33,23 +36,49 @@ export interface ProjectFileImportDependencies {
   projectLibrary: ImportProjectLibrary;
   workspace: ImportWorkspace;
   telemetry?: TelemetryClient;
+  importCompressedProject?: typeof importCompressedProject;
 }
 
 export class ProjectFileImportService {
   private readonly projectLibrary: ImportProjectLibrary;
   private readonly workspace: ImportWorkspace;
   private readonly telemetry: TelemetryClient;
+  private readonly importCompressedProject?: typeof importCompressedProject;
   private importQueue: Promise<void> = Promise.resolve();
 
   constructor(dependencies: ProjectFileImportDependencies) {
+    this.importCompressedProject = dependencies.importCompressedProject;
     this.projectLibrary = dependencies.projectLibrary;
     this.workspace = dependencies.workspace;
     this.telemetry = dependencies.telemetry ?? productTelemetry;
   }
 
   async importFile(file: File): Promise<ProjectFileImportResult> {
-    const decoded = await this.decodeProjectFile(file);
-    const projectId = await this.projectLibrary.importProjectFile(decoded.project);
+    const targetId = uuidv4();
+    let compatibility: ProjectFileDecodeResult['compatibility'] | null = null;
+    if (getFileExtension(file.name) === 'pf' && this.importCompressedProject) {
+      try {
+        compatibility = await this.importCompressedProject(file, targetId);
+      } catch (error) {
+        if (error instanceof ImportCommitUncertainError) {
+          try {
+            await this.projectLibrary.inspectImportedProject?.(targetId);
+          } catch {
+            /* Preserve the original communication failure. */
+          }
+        }
+        throw error;
+      }
+    }
+    let projectId = targetId;
+    if (!compatibility) {
+      const decoded = await this.decodeProjectFile(file);
+      compatibility = decoded.compatibility;
+      projectId =
+        getFileExtension(file.name) === 'pf'
+          ? await this.projectLibrary.importProjectFile(decoded.project, targetId)
+          : await this.projectLibrary.importProjectFile(decoded.project);
+    }
     let openResult: Awaited<ReturnType<ImportWorkspace['openProject']>>;
 
     try {
@@ -58,7 +87,11 @@ export class ProjectFileImportService {
         saveActiveContext: true,
       });
     } catch (error) {
-      await this.projectLibrary.deleteProject(projectId);
+      try {
+        await this.projectLibrary.deleteProject(projectId);
+      } catch {
+        // Keep the original open failure; the complete record remains recoverable.
+      }
       throw error;
     }
 
@@ -66,7 +99,7 @@ export class ProjectFileImportService {
       name: 'project_created',
       dimensions: { source: 'import' },
     });
-    dispatchProjectCompatibilityWarning(decoded.compatibility);
+    dispatchProjectCompatibilityWarning(compatibility);
     return { projectId, opened: openResult.ok };
   }
 
@@ -108,6 +141,7 @@ export class ProjectFileImportService {
 export const projectFileImportService = new ProjectFileImportService({
   projectLibrary,
   workspace: workspaceStore,
+  importCompressedProject,
 });
 
 async function decodePixelForgeProjectFile(

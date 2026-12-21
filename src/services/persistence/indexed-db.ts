@@ -1,8 +1,8 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { IDBPDatabase } from 'idb';
+import { openPixelForgeDb, createProjectRecord, type PixelForgeDB } from './project-database';
 import { v4 as uuidv4 } from 'uuid';
 import type { ProjectFile, ProjectFileInput } from '../../types/project';
 import {
-  ProjectAlreadyExistsError,
   type ProjectMeta,
   type ProjectRepository,
   type SaveProjectOptions,
@@ -19,54 +19,6 @@ const LEGACY_CURRENT_PROJECT_KEY = 'current-project';
 
 const LAST_OPENED_SETTING_KEY = 'last-opened-project-id';
 const WORKSPACE_STATE_SETTING_KEY = 'workspace-state';
-
-interface StoredProject {
-  id: string;
-  project: ProjectFileInput;
-  lastModified: number;
-  thumbnail?: Uint8Array;
-}
-
-interface StoredSetting {
-  key: string;
-  value: unknown;
-}
-
-interface PixelForgeDB extends DBSchema {
-  sprites: {
-    key: string;
-    value: StoredProject;
-  };
-  settings: {
-    key: string;
-    value: StoredSetting;
-  };
-  creativeRunRecovery: {
-    key: string;
-    value: CreativeRunRecoveryRecord;
-  };
-}
-
-let pixelForgeDbPromise: Promise<IDBPDatabase<PixelForgeDB>> | null = null;
-
-function openPixelForgeDb(): Promise<IDBPDatabase<PixelForgeDB>> {
-  if (!pixelForgeDbPromise) {
-    pixelForgeDbPromise = openDB<PixelForgeDB>('pixel-forge-db', 2, {
-      upgrade(db) {
-        if (!db.objectStoreNames.contains('sprites')) {
-          db.createObjectStore('sprites', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('settings')) {
-          db.createObjectStore('settings', { keyPath: 'key' });
-        }
-        if (!db.objectStoreNames.contains('creativeRunRecovery')) {
-          db.createObjectStore('creativeRunRecovery', { keyPath: 'runId' });
-        }
-      },
-    });
-  }
-  return pixelForgeDbPromise;
-}
 
 /**
  * IndexedDB-backed ProjectRepository.
@@ -147,19 +99,7 @@ class IndexedDbProjectRepository implements ProjectRepository {
     options: SaveProjectOptions = {},
   ): Promise<void> {
     const db = await this.dbPromise;
-    try {
-      await db.add('sprites', {
-        id,
-        project,
-        lastModified: Date.now(),
-        thumbnail: options.thumbnail,
-      });
-    } catch (error) {
-      if (isConstraintError(error)) {
-        throw new ProjectAlreadyExistsError(id);
-      }
-      throw error;
-    }
+    await createProjectRecord(db, id, project, options);
   }
 
   async delete(id: string): Promise<void> {
@@ -194,10 +134,6 @@ class IndexedDbProjectRepository implements ProjectRepository {
       });
     }
   }
-}
-
-function isConstraintError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'ConstraintError';
 }
 
 export const projectRepository: ProjectRepository = new IndexedDbProjectRepository();
