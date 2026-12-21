@@ -1,6 +1,7 @@
 import { html, css } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
-import { customElement, state, query } from 'lit/decorators.js';
+import { customElement, property, state, query } from 'lit/decorators.js';
+import type { TimelineWindow } from './timeline-window';
 import { BaseComponent } from '../../core/base-component';
 import { defaultProjectContext } from '../../stores/project-context';
 import {
@@ -56,6 +57,8 @@ type TagRequestBuilder = (request: TagRequestInput) => FrameTagRequest;
 
 @customElement('pf-timeline-header')
 export class PFTimelineHeader extends BaseComponent {
+  @property({ attribute: false }) frameWindow?: TimelineWindow;
+
   static styles = css`
     :host {
       display: flex;
@@ -717,6 +720,7 @@ export class PFTimelineHeader extends BaseComponent {
       ></pf-timeline-tag-bars>
 
       <pf-timeline-frame-cells
+        .frameWindow=${this.frameWindow}
         .sharedFrameIds=${sharedFrameIds}
         @frame-context-menu=${this.handleFrameContextMenu}
         @frame-hover-start=${this.handleFrameHoverStart}

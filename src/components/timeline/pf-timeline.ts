@@ -1,5 +1,7 @@
 import { html, css, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { computed, type Signal } from '@lit-labs/signals';
+import { FRAME_WIDTH, timelineColumns, visibleRange, type TimelineColumn } from './timeline-window';
 import { BaseComponent } from '../../core/base-component';
 import { defaultProjectContext } from '../../stores/project-context';
 import { AddLayerCommand, RemoveLayerCommand } from '../../commands/layer-commands';
@@ -154,11 +156,37 @@ export class PFTimeline extends BaseComponent {
   private scrollStartY = 0;
   private static readonly PAN_THRESHOLD = 3; // Pixels of movement before pan starts
   private context = defaultProjectContext;
+  private columns!: Signal.Computed<TimelineColumn[]>;
+  private range = visibleRange(0, 0);
+  private resizeObserver = new ResizeObserver(() => this.updateRange());
+
+  protected firstUpdated() {
+    this.resizeObserver.observe(this.headerFrames);
+  }
+
+  private updateRange() {
+    const viewport = this.headerFrames;
+    if (!viewport) return;
+    const range = visibleRange(viewport.scrollLeft, viewport.clientWidth);
+    if (range.start === this.range.start && range.end === this.range.end) return;
+    this.range = range;
+    this.requestUpdate();
+  }
 
   connectedCallback() {
     super.connectedCallback();
+    if (this.hasUpdated) this.firstUpdated();
+    else this.range = visibleRange(0, this.clientWidth);
     this.subscribeToActiveProjectContext((context) => {
       this.context = context;
+      this.columns = computed(() =>
+        timelineColumns(context.animation.frames.value, context.animation.tags.value)
+      );
+      if (this.headerFrames) {
+        this.headerFrames.scrollLeft = 0;
+        this.scrollContainer.scrollLeft = 0;
+        this.updateRange();
+      }
       this.requestUpdate();
     });
     // Add global listeners for pan end (in case mouse leaves component)
@@ -168,6 +196,7 @@ export class PFTimeline extends BaseComponent {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.resizeObserver.disconnect();
     window.removeEventListener('mouseup', this.handlePanEnd);
     window.removeEventListener('mousemove', this.handlePanMove);
   }
@@ -267,11 +296,13 @@ export class PFTimeline extends BaseComponent {
     // This avoids creating a new containing block that breaks fixed positioning
     if (this.scrollContainer && this.headerFrames) {
       this.headerFrames.scrollLeft = this.scrollContainer.scrollLeft;
+      this.updateRange();
     }
   };
 
   render() {
     // Access signals for reactivity
+    const frameWindow = { columns: this.columns.get(), ...this.range };
     const layerStore = this.context.layers;
     const layers = layerStore.layers.value;
     const activeLayerId = layerStore.activeLayerId.value;
@@ -325,18 +356,20 @@ export class PFTimeline extends BaseComponent {
         <div
           class="header-frames"
           @scroll=${() => {
-          if (this.scrollContainer) this.scrollContainer.scrollLeft = this.headerFrames.scrollLeft;
-        }}
+            if (this.scrollContainer)
+              this.scrollContainer.scrollLeft = this.headerFrames.scrollLeft;
+            this.updateRange();
+          }}
           @frame-focus-scroll=${(event: CustomEvent<{ column: number }>) => {
-          const left = event.detail.column * 32;
-          const viewport = this.headerFrames;
-          if (left < viewport.scrollLeft) this.scrollContainer.scrollLeft = left;
-          else if (left + 32 > viewport.scrollLeft + viewport.clientWidth)
-            this.scrollContainer.scrollLeft = left + 32 - viewport.clientWidth;
-          this.handleScroll();
-        }}
+            const left = event.detail.column * FRAME_WIDTH;
+            const viewport = this.headerFrames;
+            if (left < viewport.scrollLeft) this.scrollContainer.scrollLeft = left;
+            else if (left + FRAME_WIDTH > viewport.scrollLeft + viewport.clientWidth)
+              this.scrollContainer.scrollLeft = left + FRAME_WIDTH - viewport.clientWidth;
+            this.handleScroll();
+          }}
         >
-          <pf-timeline-header></pf-timeline-header>
+          <pf-timeline-header .frameWindow=${frameWindow}></pf-timeline-header>
         </div>
       </div>
       <div
@@ -350,7 +383,7 @@ export class PFTimeline extends BaseComponent {
           <pf-timeline-layers></pf-timeline-layers>
         </div>
         <div class="grid-column">
-          <pf-timeline-grid></pf-timeline-grid>
+          <pf-timeline-grid .frameWindow=${frameWindow}></pf-timeline-grid>
         </div>
       </div>
     `;
