@@ -14,6 +14,10 @@ export class PFTimelineFrameCells extends BaseComponent {
       display: contents;
     }
 
+    .frames {
+      display: contents;
+    }
+
     .frame-cell {
       width: 32px;
       height: 64px;
@@ -52,22 +56,67 @@ export class PFTimelineFrameCells extends BaseComponent {
       font-size: 11px;
     }
 
-    .preview { width: 26px; height: 26px; display: block; position: relative; z-index: 1;
+    .preview {
+      width: 26px;
+      height: 26px;
+      display: block;
+      position: relative;
+      z-index: 1;
       background: repeating-conic-gradient(#8882 0% 25%, transparent 0% 50%) 0 / 8px 8px;
-      transition: transform 140ms ease; pointer-events: none; }
-    .frame-cell:first-child .preview { transform-origin: left center; }
-    .frame-cell:last-child .preview { transform-origin: right center; }
-    .preview canvas { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
-    .frame-cell:focus-visible { outline: 2px solid var(--pf-color-primary); outline-offset: -2px; }
-    :host(:not([dragging])) .frame-cell:focus-visible .preview { transform: scale(1.65); z-index: 3; }
-    :host(:not([dragging])) .frame-cell:has(+ .frame-cell:focus-visible) .preview,
-    :host(:not([dragging])) .frame-cell:focus-visible + .frame-cell .preview { transform: scale(1.2); z-index: 2; }
-    @media (hover: hover) and (pointer: fine) {
-      :host(:not([dragging])):not(:has(.frame-cell:focus-visible)) .frame-cell:hover .preview { transform: scale(1.65); z-index: 3; }
-      :host(:not([dragging])):not(:has(.frame-cell:focus-visible)) .frame-cell:has(+ .frame-cell:hover) .preview,
-      :host(:not([dragging])):not(:has(.frame-cell:focus-visible)) .frame-cell:hover + .frame-cell .preview { transform: scale(1.2); z-index: 2; }
+      transition: transform 140ms ease;
+      pointer-events: none;
     }
-    @media (prefers-reduced-motion: reduce) { .preview { transition: none; } }
+    .frame-cell:first-child .preview {
+      transform-origin: left center;
+    }
+    .frame-cell:last-child .preview {
+      transform-origin: right center;
+    }
+    .preview canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      image-rendering: pixelated;
+    }
+    .frame-cell:focus-visible {
+      outline: 2px solid var(--pf-color-primary);
+      outline-offset: -2px;
+    }
+    :host(:not([dragging]))
+      .frames:not(:has(.frame-cell:hover))
+      .frame-cell:focus-visible
+      .preview {
+      transform: scale(1.65);
+      z-index: 3;
+    }
+    :host(:not([dragging]))
+      .frames:not(:has(.frame-cell:hover))
+      .frame-cell:has(+ .frame-cell:focus-visible)
+      .preview,
+    :host(:not([dragging]))
+      .frames:not(:has(.frame-cell:hover))
+      .frame-cell:focus-visible
+      + .frame-cell
+      .preview {
+      transform: scale(1.2);
+      z-index: 2;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      :host(:not([dragging])) .frame-cell:hover .preview {
+        transform: scale(1.65);
+        z-index: 3;
+      }
+      :host(:not([dragging])) .frame-cell:has(+ .frame-cell:hover) .preview,
+      :host(:not([dragging])) .frame-cell:hover + .frame-cell .preview {
+        transform: scale(1.2);
+        z-index: 2;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .preview {
+        transition: none;
+      }
+    }
 
     /* Tag column tinting */
     .frame-cell.tag-tinted {
@@ -145,7 +194,10 @@ export class PFTimelineFrameCells extends BaseComponent {
       if (context !== this.context || !this.viewport) return;
       const cells = this.previewCells;
       const start = Math.max(0, Math.floor(this.viewport.scrollLeft / 32) - 4);
-      const end = Math.min(cells.length, Math.ceil((this.viewport.scrollLeft + this.viewport.clientWidth) / 32) + 4);
+      const end = Math.min(
+        cells.length,
+        Math.ceil((this.viewport.scrollLeft + this.viewport.clientWidth) / 32) + 4
+      );
       const retained = new Set<string>();
       for (let index = start; index < end; index++) {
         const cell = cells[index];
@@ -170,7 +222,10 @@ export class PFTimelineFrameCells extends BaseComponent {
         if (canvas.parentElement !== cell) cell.replaceChildren(canvas);
       }
       for (const [id, canvas] of this.previews) {
-        if (!retained.has(id)) { canvas.remove(); this.previews.delete(id); }
+        if (!retained.has(id)) {
+          canvas.remove();
+          this.previews.delete(id);
+        }
       }
     });
   };
@@ -185,12 +240,18 @@ export class PFTimelineFrameCells extends BaseComponent {
     else if (event.key === 'End') next = buttons.length - 1;
     else return;
     event.preventDefault();
-    buttons.forEach((button, index) => { button.tabIndex = index === next ? 0 : -1; });
+    buttons.forEach((button, index) => {
+      button.tabIndex = index === next ? 0 : -1;
+    });
     this.focusId = buttons[next].dataset.frameId!;
     buttons[next].focus({ preventScroll: true });
-    this.dispatchEvent(new CustomEvent('frame-focus-scroll', {
-      detail: { column: next }, bubbles: true, composed: true,
-    }));
+    this.dispatchEvent(
+      new CustomEvent('frame-focus-scroll', {
+        detail: { column: next },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   connectedCallback() {
@@ -343,9 +404,10 @@ export class PFTimelineFrameCells extends BaseComponent {
     const tags = animation.tags.value;
 
     const visibleFrames = frames.filter((_, index) => !this.isFrameHidden(index, tags));
-    const tabId = visibleFrames.some(frame => frame.id === this.focusId)
-      ? this.focusId : visibleFrames.find(frame => frame.id === currentFrameId)?.id ?? visibleFrames[0]?.id;
-    return html`
+    const tabId = visibleFrames.some((frame) => frame.id === this.focusId)
+      ? this.focusId
+      : (visibleFrames.find((frame) => frame.id === currentFrameId)?.id ?? visibleFrames[0]?.id);
+    return html`<span class="frames">
       ${frames.map((frame, index) => {
         // Skip frames that are hidden (inside collapsed tags)
         if (this.isFrameHidden(index, tags)) {
@@ -358,7 +420,8 @@ export class PFTimelineFrameCells extends BaseComponent {
         const hasTint = tagColor !== null;
 
         return html`
-          <button type="button"
+          <button
+            type="button"
             data-frame-id=${frame.id}
             tabindex=${frame.id === tabId ? 0 : -1}
             aria-label=${`Frame ${index + 1}, ${frame.duration} milliseconds`}
@@ -387,6 +450,6 @@ export class PFTimelineFrameCells extends BaseComponent {
           </button>
         `;
       })}
-    `;
+    </span>`;
   }
 }

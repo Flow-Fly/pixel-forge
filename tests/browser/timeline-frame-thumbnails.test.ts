@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import '../../src/components/timeline/pf-timeline';
-import { createProjectContext, restoreDefaultProjectContext, setActiveProjectContext } from '../../src/stores/project-context';
+import {
+  createProjectContext,
+  restoreDefaultProjectContext,
+  setActiveProjectContext,
+} from '../../src/stores/project-context';
 import * as composition from '../../src/utils/canvas-utils';
 
 vi.mock('../../src/utils/canvas-utils', { spy: true });
@@ -9,7 +14,7 @@ const contexts: ReturnType<typeof createProjectContext>[] = [];
 afterEach(() => {
   document.body.replaceChildren();
   restoreDefaultProjectContext();
-  contexts.splice(0).forEach(context => context.dispose());
+  contexts.splice(0).forEach((context) => context.dispose());
   vi.restoreAllMocks();
 });
 const settle = async () => {
@@ -18,7 +23,11 @@ const settle = async () => {
 it('retains only the visible composite window across scrolling, revision and project switches', async () => {
   const context = createProjectContext();
   contexts.push(context);
-  context.animation.frames.value = Array.from({ length: 1000 }, (_, order) => ({ id: `frame-${order}`, order, duration: 100 }));
+  context.animation.frames.value = Array.from({ length: 1000 }, (_, order) => ({
+    id: `frame-${order}`,
+    order,
+    duration: 100,
+  }));
   setActiveProjectContext(context);
   const spy = vi.mocked(composition.compositeFrame);
   const timeline = document.createElement('pf-timeline');
@@ -43,13 +52,16 @@ it('retains only the visible composite window across scrolling, revision and pro
   spy.mockClear();
   context.project.revision.value++;
   await settle();
+  expect(spy.mock.calls.length).toBeGreaterThan(0);
   expect(spy.mock.calls.length).toBeLessThanOrEqual(maximum);
   const other = createProjectContext();
   contexts.push(other);
   spy.mockClear();
+  viewport.scrollLeft = 0;
   setActiveProjectContext(other);
   await settle();
-  expect(spy.mock.calls.every(call => call[2]?.context === other)).toBe(true);
+  expect(spy.mock.calls.length).toBe(1);
+  expect(spy.mock.calls.every((call) => call[2]?.context === other)).toBe(true);
   expect(cells.shadowRoot!.querySelectorAll('canvas').length).toBeLessThanOrEqual(1);
 });
 
@@ -68,23 +80,79 @@ it('shows canonical pixels and keeps fixed columns during keyboard focus and sel
   document.body.append(timeline);
   await settle();
   const viewport = timeline.shadowRoot!.querySelector<HTMLElement>('.header-frames')!;
-  const cells = viewport.querySelector('pf-timeline-header')!.shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const cells = viewport
+    .querySelector('pf-timeline-header')!
+    .shadowRoot!.querySelector('pf-timeline-frame-cells')!;
   const buttons = [...cells.shadowRoot!.querySelectorAll<HTMLButtonElement>('button')];
   const canvas = buttons[0].querySelector('canvas')!;
   expect([...canvas.getContext('2d')!.getImageData(0, 0, 1, 1).data]).toEqual([255, 0, 0, 255]);
-  expect(buttons.filter(button => button.tabIndex === 0)).toHaveLength(1);
-  const bounds = buttons.map(button => button.getBoundingClientRect().width);
+  expect(buttons.filter((button) => button.tabIndex === 0)).toHaveLength(1);
+  const bounds = buttons.map((button) => button.getBoundingClientRect().width);
   const scrollWidth = viewport.scrollWidth;
   buttons[0].focus();
   buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
   expect(cells.shadowRoot!.activeElement).toBe(buttons[1]);
-  expect(buttons.map(button => button.getBoundingClientRect().width)).toEqual(bounds);
+  expect(buttons.map((button) => button.getBoundingClientRect().width)).toEqual(bounds);
   expect(bounds).toEqual([32, 32]);
+  buttons[1].blur();
+  await page
+    .getByRole('button', { name: `Frame 1, ${frame.duration} milliseconds`, exact: true })
+    .hover();
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const preview = buttons[0].querySelector<HTMLElement>('.preview')!;
+  expect(preview.getBoundingClientRect().width).toBeGreaterThan(40);
+  expect(buttons[1].querySelector('.preview')!.getBoundingClientRect().width).toBeGreaterThan(30);
+  expect(preview.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+    viewport.getBoundingClientRect().left
+  );
+  expect(buttons.map((button) => button.getBoundingClientRect().width)).toEqual(bounds);
   expect(viewport.scrollWidth).toBe(scrollWidth);
   buttons[0].click();
   expect(context.animation.currentFrameId.value).toBe(frame.id);
   await settle();
   expect(buttons[0].tabIndex).toBe(0);
   expect(buttons[1].tabIndex).toBe(-1);
-  expect(viewport.querySelector('pf-timeline-header')!.shadowRoot!.querySelector('pf-timeline-tooltip')!.shadowRoot!.querySelector('canvas')).toBeNull();
+  expect(
+    viewport
+      .querySelector('pf-timeline-header')!
+      .shadowRoot!.querySelector('pf-timeline-tooltip')!
+      .shadowRoot!.querySelector('canvas')
+  ).toBeNull();
+});
+
+it('keeps collapsed frame identity and suppresses docking while reordering', async () => {
+  const context = createProjectContext();
+  contexts.push(context);
+  context.animation.addFrame(false);
+  context.animation.addFrame(false);
+  const original = [...context.animation.frames.value];
+  const tag = context.animation.addFrameTag('Generated tag', '#ff0000', 0, 1)!;
+  context.animation.toggleTagCollapsed(tag);
+  setActiveProjectContext(context);
+  const timeline = document.createElement('pf-timeline');
+  timeline.style.cssText = 'display:flex;width:640px;height:300px';
+  document.body.append(timeline);
+  await settle();
+  const cells = timeline
+    .shadowRoot!.querySelector('pf-timeline-header')!
+    .shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const buttons = [...cells.shadowRoot!.querySelectorAll<HTMLButtonElement>('button')];
+  expect(buttons.map((button) => button.dataset.frameId)).toEqual([original[0].id, original[2].id]);
+  await page
+    .getByRole('button', { name: `Frame 1, ${original[0].duration} milliseconds`, exact: true })
+    .hover();
+  const transfer = new DataTransfer();
+  buttons[0].dispatchEvent(new DragEvent('dragstart', { dataTransfer: transfer, bubbles: true }));
+  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  expect(buttons[0].querySelector('.preview')!.getBoundingClientRect().width).toBe(26);
+  buttons[1].dispatchEvent(
+    new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true })
+  );
+  await settle();
+  expect(context.animation.frames.value.map((frame) => frame.id)).toEqual([
+    original[1].id,
+    original[2].id,
+    original[0].id,
+  ]);
 });

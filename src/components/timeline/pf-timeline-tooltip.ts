@@ -48,7 +48,11 @@ export class PFTimelineTooltip extends LitElement {
         linear-gradient(45deg, transparent 75%, #333 75%),
         linear-gradient(-45deg, transparent 75%, #333 75%);
       background-size: 8px 8px;
-      background-position: 0 0, 0 4px, 4px -4px, -4px 0px;
+      background-position:
+        0 0,
+        0 4px,
+        4px -4px,
+        -4px 0px;
       background-color: #222;
     }
 
@@ -204,24 +208,28 @@ export class PFTimelineTooltip extends LitElement {
     const displayHeight = this.canvasHeight * previewScale;
 
     return html`
-      <div
-        class="tooltip"
-        popover="manual"
-        style="left: ${this.posX}px; top: ${this.posY}px;"
-      >
+      <div class="tooltip" popover="manual" style="left: ${this.posX}px; top: ${this.posY}px;">
         <div class="tooltip-content">
-          ${this.metadataOnly ? nothing : html`<canvas
-            class="preview-canvas"
-            width="${this.canvasWidth}"
-            height="${this.canvasHeight}"
-            style="width: ${displayWidth}px; height: ${displayHeight}px;"
-          ></canvas>`}
-          ${this.primaryText || this.secondaryText ? html`
-            <div class="tooltip-info">
-              ${this.primaryText ? html`<div class="primary">${this.primaryText}</div>` : nothing}
-              ${this.secondaryText ? html`<div class="secondary">${this.secondaryText}</div>` : nothing}
-            </div>
-          ` : nothing}
+          ${
+            this.metadataOnly
+              ? nothing
+              : html`<canvas
+                  class="preview-canvas"
+                  width="${this.canvasWidth}"
+                  height="${this.canvasHeight}"
+                  style="width: ${displayWidth}px; height: ${displayHeight}px;"
+                ></canvas>`
+          }
+          ${
+            this.primaryText || this.secondaryText
+              ? html`
+                  <div class="tooltip-info">
+                    ${this.primaryText ? html`<div class="primary">${this.primaryText}</div>` : nothing}
+                    ${this.secondaryText ? html`<div class="secondary">${this.secondaryText}</div>` : nothing}
+                  </div>
+                `
+              : nothing
+          }
         </div>
       </div>
     `;
