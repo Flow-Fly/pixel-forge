@@ -84,6 +84,57 @@ describe('project hydration in Chromium', () => {
     }
   });
 
+  it('rejects native PNG writes without a context and preserves outgoing state', async () => {
+    const { context, file } = await fixture(1);
+    const original = context.animation.cels.value;
+    const allocation = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    try {
+      await expect(context.project.loadProject(file)).rejects.toThrow('Unable to decode project canvas');
+      expect(context.animation.cels.value).toBe(original);
+    } finally {
+      allocation.mockRestore();
+      context.dispose();
+    }
+  });
+
+  it('formats distinct RGB values exactly and ignores transparent pixels and text cels', async () => {
+    const { context, file } = await fixture(2);
+    const canvas = document.createElement('canvas');
+    canvas.width = 2;
+    canvas.height = 1;
+    canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray([0, 0, 1, 255, 255, 0, 0, 0]), 2, 1), 0, 0);
+    file.frames[0].cels[0].data = await canvasToPngBytes(canvas);
+    for (const frame of file.frames) {
+      delete frame.cels[0].linkedCelId;
+      delete frame.cels[0].linkType;
+    }
+    file.frames[1].cels[0].textCelData = { content: 'Text', x: 0, y: 0 };
+    try {
+      await context.project.loadProject(file);
+      expect([...context.palette.usedColors.value]).toEqual(['#000001']);
+    } finally {
+      context.dispose();
+    }
+  });
+
+  it('derives legacy indices directly when the input omits both palette fields', async () => {
+    const { context, file } = await fixture(1);
+    delete file.palette;
+    delete file.paletteEntries;
+    delete file.frames[0].cels[0].indexData;
+    try {
+      await context.project.loadProject(file);
+      const cel = [...context.animation.cels.value.values()][0];
+      expect([...cel.indexBuffer!]).toEqual([
+        context.palette.getColorIndex('#ff0000'), context.palette.getColorIndex('#0000ff'),
+      ]);
+      expect([...cel.indexBuffer!].every(index => index > 0)).toBe(true);
+      expect([...cel.canvas.getContext('2d')!.getImageData(0, 0, 2, 1).data]).toEqual([255, 0, 0, 128, 0, 0, 255, 255]);
+    } finally {
+      context.dispose();
+    }
+  });
+
   it('restores index-only artwork and revokes URLs for successful and corrupt PNG decodes', async () => {
     const { context, file } = await fixture(1);
     file.frames[0].cels[0].data = new Uint8Array();

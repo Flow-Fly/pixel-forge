@@ -333,13 +333,15 @@ describe('project save -> load -> save round-trip (structural)', () => {
     }
   });
 
-  it('rejects unavailable canvas allocation without changing the outgoing collections', async () => {
+  it('rejects unavailable index-only canvas restoration without changing the outgoing collections', async () => {
     const saved = await buildSampleProject();
     const frames = animationStore.frames.value;
     const cels = animationStore.cels.value;
     const colors = [...paletteStore.mainColors.value];
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValueOnce(null);
-    await expect(projectStore.loadProject(saved)).rejects.toThrow('Unable to prepare project canvas');
+    saved.frames[0].cels[0].data = new Uint8Array();
+    saved.frames[0].cels[0].indexData = Array(saved.width * saved.height).fill(1);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    await expect(projectStore.loadProject(saved)).rejects.toThrow('Unable to restore indexed project canvas');
     expect(animationStore.frames.value).toBe(frames);
     expect(animationStore.cels.value).toBe(cels);
     expect(paletteStore.mainColors.value).toEqual(colors);
@@ -372,6 +374,58 @@ describe('project save -> load -> save round-trip (structural)', () => {
       expect(animationStore.cels.value).toBe(original);
     } finally {
       for (const job of pending) job.resolve();
+      mockedLoadImageDataToCanvas.mockImplementation(async (data, canvas) => {
+        canvasBytes.set(canvas, new Uint8Array(data));
+      });
+    }
+  });
+
+  it.each([false, true])('preserves ordering with reversed decode completion (late failure: %s)', async (failLate) => {
+    const saved = await buildSampleProject();
+    saved.layers = [saved.layers[0]];
+    saved.layers[0].data = new Uint8Array();
+    saved.frames = Array.from({ length: 24 }, (_, order) => ({
+      id: `ordered-${order}`, order, duration: 100 + order,
+      cels: [{ id: `ordered-cel-${order}`, layerId: saved.layers[0].id, opacity: 100, data: new Uint8Array([order + 1]) }],
+    }));
+    const original = animationStore.cels.value;
+    let started = 0;
+    let active = 0;
+    let peak = 0;
+    let batch: Array<() => void> = [];
+    mockedLoadImageDataToCanvas.mockImplementation((data, canvas) => new Promise<void>((resolve, reject) => {
+      const ordinal = ++started;
+      peak = Math.max(peak, ++active);
+      batch.push(() => {
+        --active;
+        if (failLate && ordinal === 16) reject(new Error('late decode failure'));
+        else {
+          canvasBytes.set(canvas, new Uint8Array(data));
+          resolve();
+        }
+      });
+      if (batch.length === 8) {
+        const complete = batch;
+        batch = [];
+        queueMicrotask(() => { for (const job of complete.reverse()) job(); });
+      }
+    }));
+    try {
+      const loading = projectStore.loadProject(saved);
+      if (failLate) {
+        await expect(loading).rejects.toThrow('late decode failure');
+        expect(started).toBe(16);
+        expect(animationStore.cels.value).toBe(original);
+      } else {
+        await loading;
+        expect(animationStore.frames.value.map(frame => frame.id)).toEqual(saved.frames.map(frame => frame.id));
+        expect([...animationStore.cels.value.values()].map(cel => [...canvasBytes.get(cel.canvas)!])).toEqual(
+          saved.frames.map((_, index) => [index + 1]),
+        );
+      }
+      expect(active).toBe(0);
+      expect(peak).toBe(8);
+    } finally {
       mockedLoadImageDataToCanvas.mockImplementation(async (data, canvas) => {
         canvasBytes.set(canvas, new Uint8Array(data));
       });

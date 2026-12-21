@@ -1,9 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeGuidedDrawingProgress } from '../../../src/services/paint-by-number/guided-progress';
 import { createGuidedProjectFile } from '../../../src/services/paint-by-number/guided-project';
 import { createProjectContext } from '../../../src/stores/project-context';
 
 describe('guided project resume', () => {
+  beforeEach(() => {
+    const pixels = new WeakMap<HTMLCanvasElement, Uint8ClampedArray>();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      if (!pixels.has(this)) pixels.set(this, new Uint8ClampedArray(this.width * this.height * 4));
+      return {
+        imageSmoothingEnabled: false,
+        clearRect: () => pixels.get(this)!.fill(0),
+        createImageData: (width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+        getImageData: () => ({ data: new Uint8ClampedArray(pixels.get(this)!) }),
+        putImageData: (image: ImageData) => pixels.set(this, new Uint8ClampedArray(image.data)),
+        drawImage: (source: HTMLCanvasElement) => {
+          const image = source.getContext('2d')!.getImageData(0, 0, source.width, source.height);
+          pixels.set(this, new Uint8ClampedArray(image.data));
+        },
+      } as unknown as CanvasRenderingContext2D;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   it('restores the durable guide and derives progress from saved painted pixels', async () => {
     const file = createGuidedProjectFile({
       guide: {

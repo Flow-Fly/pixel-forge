@@ -117,12 +117,11 @@ class AnimationStore {
     }
   }
 
-  private disposed = false;
+  private disposalCount = 0;
 
-  get isDisposed(): boolean { return this.disposed; }
+  get disposalVersion(): number { return this.disposalCount; }
 
   startPaletteSync() {
-    this.disposed = false;
     if (this.cleanupPaletteSync) return;
 
     this.cleanupPaletteSync = paletteSync.startPaletteSync(
@@ -787,7 +786,7 @@ class AnimationStore {
   // ===== Lifecycle =====
 
   dispose() {
-    this.disposed = true;
+    this.disposalCount += 1;
     this.stopPlayback();
     this.stopPaletteSync();
   }
