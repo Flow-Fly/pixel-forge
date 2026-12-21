@@ -1,3 +1,5 @@
+import { compareFramePixels } from './frame-differences';
+import { compositeFrame } from '../../utils/canvas-utils';
 import { html, css, type PropertyValueMap } from 'lit';
 import { customElement, property, query } from 'lit/decorators.js';
 import { BaseComponent } from '../../core/base-component';
@@ -276,7 +278,23 @@ export class PFDrawingCanvas extends BaseComponent {
   }
 
   renderCanvas(context: ProjectContext = this.context) {
-    if (!this.ctx) return;
+    if (!this.ctx || context !== this.context) return;
+    if (context.frameDifferences.active) {
+      const frames = context.animation.frames.value;
+      const index = frames.findIndex(frame => frame.id === context.animation.currentFrameId.value);
+      const scratch = document.createElement('canvas');
+      scratch.width = this.width;
+      scratch.height = this.height;
+      const target = scratch.getContext('2d')!;
+      compositeFrame(frames[index - 1].id, target, { context });
+      const previous = target.getImageData(0, 0, this.width, this.height);
+      compositeFrame(frames[index].id, target, { context });
+      const result = compareFramePixels(previous, target.getImageData(0, 0, this.width, this.height));
+      this.ctx.putImageData(result.pixels, 0, 0);
+      const { added, removed, changed } = result.counts;
+      context.frameDifferences.status.value = { previous: index, current: index + 1, added, removed, changed };
+      return;
+    }
 
     const referencePlan = createReferenceLayerRenderPlan(context.layers.layers.value);
     const hasReferences = this.hasReferenceEntries(referencePlan);
@@ -580,6 +598,7 @@ export class PFDrawingCanvas extends BaseComponent {
   }
 
   disconnectedCallback() {
+    this.context.frameDifferences.clear();
     window.removeEventListener('pf-cancel-active-stroke', this.handleCancelActiveStrokeEvent);
     this.cancelActiveStroke();
     this.clearToolPreview();
@@ -590,6 +609,7 @@ export class PFDrawingCanvas extends BaseComponent {
   }
 
   private handleMouseDown(e: MouseEvent) {
+    if (this.context.frameDifferences.active) return;
     const context = this.context;
     const currentTool = toolStore.activeTool.value;
     if (!this.shouldHandleCanvasMouseDown(e, currentTool, context)) return;
@@ -903,6 +923,7 @@ export class PFDrawingCanvas extends BaseComponent {
   }
 
   private handleMouseMove(e: MouseEvent) {
+    if (this.context.frameDifferences.active) return;
     // When stroke is active, document-level handler handles all movement
     // This avoids duplicate processing
     if (this.isStrokeActive) return;
@@ -931,6 +952,7 @@ export class PFDrawingCanvas extends BaseComponent {
   };
 
   private handleMouseUp(_e: MouseEvent) {
+    if (this.context.frameDifferences.active) return;
     // When stroke is active, document-level handler handles mouseup
     // This avoids duplicate processing since both canvas and document receive the event
     if (this.isStrokeActive) return;
@@ -980,6 +1002,7 @@ export class PFDrawingCanvas extends BaseComponent {
   render() {
     // Access signals to register them with SignalWatcher for reactive updates
     // This ensures canvas re-renders when these values change
+    void this.context.frameDifferences.active;
     void this.context.history.version.value;
     void this.context.layers.layers.value;
     void this.context.animation.currentFrameId.value;

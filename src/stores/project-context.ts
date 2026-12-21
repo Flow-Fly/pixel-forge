@@ -1,3 +1,4 @@
+import { createFrameDifferenceStore } from "./frame-difference-store";
 import { signal } from "../core/signal";
 import { createAnimationStore } from "./animation/store";
 import { createColorStore } from "./colors-store";
@@ -111,6 +112,7 @@ function createProjectContextStores(
 }
 
 export class ProjectContext {
+  readonly frameDifferences: ReturnType<typeof createFrameDifferenceStore>;
   readonly animation: ProjectAnimationStore;
   readonly colors: ProjectColorStore;
   readonly dirtyRect: ProjectDirtyRectStore;
@@ -155,6 +157,7 @@ export class ProjectContext {
     this.selection = stores.selection;
     this.viewport = stores.viewport;
 
+    this.frameDifferences = createFrameDifferenceStore(this);
     this.start();
   }
 
@@ -173,6 +176,7 @@ export class ProjectContext {
   dispose() {
     if (!this.started) return;
 
+    this.frameDifferences.clear();
     this.animation.dispose();
     this.started = false;
     this.disposed = true;
@@ -195,6 +199,8 @@ export function getActiveProjectContext(): ProjectContext {
 
 export function setActiveProjectContext(context: ProjectContext): ProjectContext {
   const previousContext = activeProjectContext.value;
+  previousContext.frameDifferences.clear();
+  context.frameDifferences.clear();
   activeProjectContext.value = context;
   return previousContext;
 }

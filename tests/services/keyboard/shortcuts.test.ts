@@ -140,3 +140,30 @@ describe('keyboard service native control behavior', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 });
+
+describe('opted-in diagnostic quick hold cleanup', () => {
+  afterEach(() => {
+    keyboardService.enabled.value = true;
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'd' }));
+    keyboardService.unregister('d', []);
+  });
+
+  it.each(['blur', 'disabled'])('releases and rearms a hold after %s without keyup', async (reason) => {
+    const action = vi.fn();
+    const releaseAction = vi.fn();
+    keyboardService.register('d', [], action, 'Diagnostic hold', {
+      quick: true, cancelOnBlur: true, releaseAction,
+    });
+    keyDown(document.body, 'd', 'KeyD');
+    if (reason === 'blur') window.dispatchEvent(new Event('blur'));
+    else keyboardService.enabled.value = false;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(releaseAction).toHaveBeenCalledTimes(1);
+    keyboardService.enabled.value = true;
+    keyDown(document.body, 'd', 'KeyD');
+    expect(action).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'd' }));
+    expect(releaseAction).toHaveBeenCalledTimes(2);
+  });
+});

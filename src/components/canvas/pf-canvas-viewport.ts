@@ -1,4 +1,7 @@
-import { html } from 'lit';
+import { css, html } from 'lit';
+import { TextTool } from '../../tools/text-tool';
+import { keyboardService } from '../../services/keyboard/shortcuts';
+import { togglePlayback } from '../../services/playback-action';
 import { customElement, query } from 'lit/decorators.js';
 import { BaseComponent } from '../../core/base-component';
 import { shouldPreserveNativeKeyboardBehavior } from '../../services/keyboard/native-keyboard-behavior';
@@ -43,7 +46,17 @@ import {
 
 @customElement('pf-canvas-viewport')
 export class PFCanvasViewport extends BaseComponent {
-  static styles = viewportStyles;
+  static styles = [viewportStyles, css`
+    :host([inspecting]) #grid-overlay,
+    :host([inspecting]) pf-guided-number-overlay,
+    :host([inspecting]) pf-selection-overlay,
+    :host([inspecting]) pf-marching-ants-overlay,
+    :host([inspecting]) pf-brush-cursor-overlay,
+    :host([inspecting]) pf-reference-transform-handles,
+    :host([inspecting]) pf-transform-handles,
+    :host([inspecting]) pf-guides-overlay { visibility: hidden; }
+    :host(:focus-visible) { outline: 2px solid var(--pf-color-accent); outline-offset: -2px; }
+  `];
 
   @query('#grid-overlay') gridCanvas!: HTMLCanvasElement;
   private gridCtx: CanvasRenderingContext2D | null = null;
@@ -59,8 +72,26 @@ export class PFCanvasViewport extends BaseComponent {
 
   connectedCallback() {
     super.connectedCallback();
+    this.tabIndex = 0;
+    this.setAttribute('aria-label', 'Editor canvas');
+    this.addEventListener('pointerenter', this.onInspectionEnter);
+    this.addEventListener('pointermove', this.onInspectionEnter);
+    this.addEventListener('pointerleave', this.onInspectionLeave);
+    this.addEventListener('focusin', this.onInspectionEnter);
+    this.addEventListener('focusout', this.onInspectionLeave);
+    for (const type of ['pointerdown', 'mousedown', 'dblclick', 'touchstart']) {
+      this.addEventListener(type, this.guardInspectionPointer, true);
+    }
+    window.addEventListener('mouseup', this.endInspectionGesture);
+    window.addEventListener('pointerup', this.endInspectionGesture);
+    window.addEventListener('pointercancel', this.endInspectionGesture);
+    window.addEventListener('keydown', this.guardInspectionKeyboard, true);
     this.subscribeToActiveProjectContext((context) => {
+      this.context.frameDifferences.clear();
       this.context = context;
+      context.frameDifferences.setEntryGuard(
+        () => keyboardService.enabled.value && !TextTool.editingState.value.isEditing
+      );
       this.updateContainerDimensions(context);
       this.resizeGrid();
       this.requestUpdate();
@@ -69,6 +100,7 @@ export class PFCanvasViewport extends BaseComponent {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('focus', this.onInspectionFocus);
     window.addEventListener('commit-transform', this.onCommitTransform);
     window.addEventListener('mousedown', this.onGlobalMouseDown);
     this.addEventListener('wheel', this.onWheel, { passive: false });
@@ -91,10 +123,25 @@ export class PFCanvasViewport extends BaseComponent {
   }
 
   disconnectedCallback() {
+    this.context.frameDifferences.clear();
+    this.context.frameDifferences.setEntryGuard(() => false);
+    this.removeEventListener('pointerenter', this.onInspectionEnter);
+    this.removeEventListener('pointermove', this.onInspectionEnter);
+    this.removeEventListener('pointerleave', this.onInspectionLeave);
+    this.removeEventListener('focusin', this.onInspectionEnter);
+    this.removeEventListener('focusout', this.onInspectionLeave);
+    for (const type of ['pointerdown', 'mousedown', 'dblclick', 'touchstart']) {
+      this.removeEventListener(type, this.guardInspectionPointer, true);
+    }
+    window.removeEventListener('mouseup', this.endInspectionGesture);
+    window.removeEventListener('pointerup', this.endInspectionGesture);
+    window.removeEventListener('pointercancel', this.endInspectionGesture);
+    window.removeEventListener('keydown', this.guardInspectionKeyboard, true);
     super.disconnectedCallback();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('focus', this.onInspectionFocus);
     window.removeEventListener('commit-transform', this.onCommitTransform);
     window.removeEventListener('mousedown', this.onGlobalMouseDown);
     this.removeEventListener('wheel', this.onWheel);
@@ -107,6 +154,52 @@ export class PFCanvasViewport extends BaseComponent {
     window.removeEventListener('mousemove', this.onGlobalMouseMove);
     window.removeEventListener('mouseup', this.onGlobalMouseUp);
   }
+
+  private onInspectionFocus = () => {
+    this.context.frameDifferences.canvasActive.value = this.matches(':hover, :focus-within');
+  };
+  private onInspectionEnter = () => {
+    this.context.frameDifferences.canvasActive.value = true;
+  };
+  private onInspectionLeave = () => {
+    this.context.frameDifferences.canvasActive.value = this.matches(':focus-within');
+  };
+  private endInspectionGesture = () => {
+    this.context.frameDifferences.gestureActive.value = false;
+  };
+  private guardInspectionPointer = (event: Event) => {
+    if (this.context.frameDifferences.active) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.type !== 'dblclick') {
+      this.context.frameDifferences.gestureActive.value = true;
+    }
+  };
+  private guardInspectionKeyboard = (event: KeyboardEvent) => {
+    const insideDialog = event.composedPath().some(target =>
+      target instanceof Element && target.matches('dialog[open], pf-dialog[open], [role="dialog"]')
+    );
+    if (insideDialog) {
+      this.context.frameDifferences.canvasActive.value = false;
+      this.context.frameDifferences.clear();
+      return;
+    }
+    if (!this.context.frameDifferences.active) return;
+    if ((event.ctrlKey || event.metaKey || event.altKey) && !event.key.startsWith('Arrow')) return;
+    if (event.key === 'Escape') {
+      this.context.frameDifferences.clear();
+    } else if (shouldPreserveNativeKeyboardBehavior(event) || event.key === 'Tab') {
+      return;
+    } else if (event.key.toLowerCase() === 'd' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      return;
+    } else if (event.key === 'Enter') {
+      togglePlayback(this.context.animation);
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
 
   private initGrid() {
     if (!this.gridCanvas) return;
@@ -132,6 +225,7 @@ export class PFCanvasViewport extends BaseComponent {
 
   render() {
     const { grid, project, viewport } = this.context;
+    this.toggleAttribute('inspecting', this.context.frameDifferences.active);
     const panX = viewport.panX.value;
     const panY = viewport.panY.value;
     const zoom = viewport.zoom.value;
@@ -247,6 +341,9 @@ export class PFCanvasViewport extends BaseComponent {
   };
 
   private onWindowBlur = () => {
+    this.context.frameDifferences.clear();
+    this.context.frameDifferences.canvasActive.value = false;
+    this.endInspectionGesture();
     handleWindowBlur(this.keyboardState);
   };
 
