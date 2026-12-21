@@ -18,7 +18,10 @@ export function navigateDistinctPose(context: ProjectContext, direction: -1 | 1)
     const plan = createArtworkCompositionPlan({ frameId, layers: [layer], cels, getCelKey: animation.getCelKey });
     const cel = cels.get(animation.getCelKey(layer.id, frameId));
     const step = plan.steps[0];
-    if (step && (step.alpha === 0 || (step.kind !== 'text' && cel && isRuntimeEmptyCel(cel)))) {
+    const blankContent = step?.kind === 'text'
+      ? !step.textCelData.content
+      : cel && isRuntimeEmptyCel(cel);
+    if (step && (step.alpha === 0 || blankContent)) {
       return { frameId, steps: [] };
     }
     return plan;
@@ -53,8 +56,16 @@ export function navigateDistinctPose(context: ProjectContext, direction: -1 | 1)
 
 function sharedRender(a?: ArtworkCompositionStep, b?: ArtworkCompositionStep): boolean {
   if (!a || !b) return a === b;
+  if (a.alpha !== b.alpha || a.compositeOperation !== b.compositeOperation) return false;
+  if (a.kind === 'text' && b.kind === 'text') {
+    return a.textData.font === b.textData.font
+      && a.textData.color === b.textData.color
+      && a.textCelData.content === b.textCelData.content
+      && a.textCelData.x === b.textCelData.x
+      && a.textCelData.y === b.textCelData.y;
+  }
   if (a.kind === 'text' || b.kind === 'text') return false;
-  return a.canvas === b.canvas && a.alpha === b.alpha && a.compositeOperation === b.compositeOperation;
+  return a.canvas === b.canvas;
 }
 
 function pixelsEqual(a: Uint8ClampedArray, b: Uint8ClampedArray): boolean {

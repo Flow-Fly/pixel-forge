@@ -87,6 +87,36 @@ describe('exact active-layer pose navigation', () => {
     navigateDistinctPose(context, 1);
     expect(read).not.toHaveBeenCalled();
   });
+  it('skips linked text holds without reading pixels and detects text and opacity changes', () => {
+    const shared = canvas();
+    const context = fixture(Array.from({ length: 2003 }, () => shared), 'text');
+    context.layers.layers.value[0].textData = { font: 'small-5x7', color: '#ffffff' };
+    for (let index = 0; index < 2003; index++) {
+      Object.assign(context.animation.cels.value.get(`layer:${index}`)!, {
+        linkedCelId: 'text-hold', linkType: 'hard',
+        textCelData: { content: index < 2000 ? 'A' : 'B', x: 0, y: 0 },
+        opacity: index < 2001 ? 100 : index === 2001 ? 50 : 0,
+      });
+    }
+    const read = vi.spyOn(CanvasRenderingContext2D.prototype, 'getImageData');
+    navigateDistinctPose(context, 1);
+    expect(context.animation.currentFrameId.value).toBe('2000');
+    expect(read).toHaveBeenCalledTimes(2);
+    navigateDistinctPose(context, 1);
+    expect(context.animation.currentFrameId.value).toBe('2001');
+    navigateDistinctPose(context, 1);
+    expect(context.animation.currentFrameId.value).toBe('2002');
+    navigateDistinctPose(context, -1);
+    expect(context.animation.currentFrameId.value).toBe('2001');
+    for (let index = 0; index < 2000; index++) {
+      context.animation.cels.value.get(`layer:${index}`)!.textCelData = { content: '', x: index, y: 0 };
+    }
+    context.animation.currentFrameId.value = '0';
+    read.mockClear();
+    navigateDistinctPose(context, 1);
+    expect(context.animation.currentFrameId.value).toBe('2000');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
   it('skips known blanks without reads and detects blank and alpha transitions on groups', () => {
     const blank = markRuntimeEmptyCanvas(canvas());
     const context = fixture([...Array.from({ length: 2000 }, () => blank), canvas('red'), canvas('rgba(255,0,0,.5)')], 'group');
