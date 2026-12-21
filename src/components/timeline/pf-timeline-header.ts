@@ -29,7 +29,6 @@ import type {
 } from '../../editor/timeline-project-state';
 import type { ProjectTarget } from '../../editor/contracts';
 import {
-  formatAffectedFrames,
   getCelUnlinkUnavailableReason,
   getSharedCelPresentation,
   type SharedCelPresentation,
@@ -682,12 +681,12 @@ export class PFTimelineHeader extends BaseComponent {
         class="linked-cel-context"
         data-shared-cel-context
         role="group"
-        aria-label="Shared cel — affects frames ${formatAffectedFrames(sharedCel)}"
+        aria-label="Shared cel — affects frames ${sharedCel.affectedFrames}"
         style="left: ${visualFrameIndex * 32}px"
       >
         <span class="link-glyph" aria-hidden="true">⛓</span>
         <span class="copy">
-          <strong>Shared cel</strong> — affects frames ${formatAffectedFrames(sharedCel)}
+          <strong>Shared cel</strong> — affects frames ${sharedCel.affectedFrames}
         </span>
         <button
           type="button"

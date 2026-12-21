@@ -2,6 +2,7 @@ import type { ProjectContext } from '../../stores/project-context';
 import type { Frame } from '../../types/animation';
 
 export interface SharedCelPresentation {
+  readonly affectedFrames: string;
   readonly frameNumbers: readonly number[];
   readonly members: readonly SharedCelMember[];
 }
@@ -28,49 +29,65 @@ export function getSharedCelPresentation(
     return null;
   }
 
+  const index = buildSharedCelPresentationIndex(context, cel.linkedCelId);
+  return index.get(context.animation.getCelKey(layerId, frameId)) ?? null;
+}
+
+/** A snapshot owned by one render; no membership or labels survive into the next. */
+export function buildSharedCelPresentationIndex(
+  context: ProjectContext,
+  linkedCelId?: string,
+): ReadonlyMap<string, SharedCelPresentation> {
   const frames = context.animation.frames.value;
   const layers = context.layers.layers.value;
+  const cels = context.animation.cels.value;
   const frameNumbers = new Map(frames.map((frame, index) => [frame.id, index + 1]));
   const layerIndexes = new Map(layers.map((layer, index) => [layer.id, index]));
-  const members = [...context.animation.cels.value.entries()]
-    .filter(([, candidate]) =>
-      candidate.linkedCelId === cel.linkedCelId && candidate.linkType === 'hard',
-    )
-    .map(([key, candidate]) => {
-      const layerIndex = layerIndexes.get(candidate.layerId) ?? layers.length;
-      const frameNumber = frameNumbers.get(candidate.frameId);
-      if (frameNumber === undefined) return null;
+  const groups = new Map<string, (SharedCelMember & { key: string })[]>();
+  for (const [key, cel] of cels) {
+    if (!cel.linkedCelId || cel.linkType !== 'hard') continue;
+    if (linkedCelId !== undefined && cel.linkedCelId !== linkedCelId) continue;
+    const frameNumber = frameNumbers.get(cel.frameId);
+    if (frameNumber === undefined) continue;
+    const layerIndex = layerIndexes.get(cel.layerId) ?? layers.length;
+    const member = {
+      key,
+      layerId: cel.layerId,
+      layerName: layers[layerIndex]?.name ?? cel.layerId,
+      layerIndex,
+      frameId: cel.frameId,
+      frameNumber,
+    };
+    const group = groups.get(cel.linkedCelId);
+    if (group) group.push(member);
+    else groups.set(cel.linkedCelId, [member]);
+  }
 
-      return {
-        key,
-        layerId: candidate.layerId,
-        layerName: layers[layerIndex]?.name ?? candidate.layerId,
-        layerIndex,
-        frameId: candidate.frameId,
-        frameNumber,
-      } satisfies SharedCelMember & { key: string };
-    })
-    .filter((member): member is SharedCelMember & { key: string } => member !== null)
-    .sort((first, second) =>
+  const index = new Map<string, SharedCelPresentation>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    group.sort((first, second) =>
       first.frameNumber - second.frameNumber ||
       first.layerIndex - second.layerIndex ||
       first.key.localeCompare(second.key),
-    )
-    .map(({ key: _key, ...member }) => member);
-
-  if (members.length < 2) return null;
-  return { frameNumbers: members.map((member) => member.frameNumber), members };
+    );
+    const members = group.map(({ key: _key, ...member }) => member);
+    const presentation = { frameNumbers: members.map((member) => member.frameNumber), members };
+    const shared = { ...presentation, affectedFrames: formatAffectedFrames(members) };
+    for (const member of group) index.set(member.key, shared);
+  }
+  return index;
 }
 
-export function formatAffectedFrames(presentation: SharedCelPresentation): string {
-  const usesMultipleLayers = new Set(presentation.members.map((member) => member.layerId)).size > 1;
+function formatAffectedFrames(members: readonly SharedCelMember[]): string {
+  const usesMultipleLayers = new Set(members.map((member) => member.layerId)).size > 1;
   const frameLayerNames = new Map<string, number>();
-  for (const member of presentation.members) {
+  for (const member of members) {
     const key = `${member.frameNumber}:${member.layerName}`;
     frameLayerNames.set(key, (frameLayerNames.get(key) ?? 0) + 1);
   }
 
-  return presentation.members
+  return members
     .map((member) => {
       if (!usesMultipleLayers) return String(member.frameNumber);
       const key = `${member.frameNumber}:${member.layerName}`;
@@ -87,7 +104,7 @@ export function sharedCelAccessibleName(
   frameNumber: number,
   presentation: SharedCelPresentation,
 ): string {
-  return `${layerName}, frame ${frameNumber}. Shared cel — affects frames ${formatAffectedFrames(presentation)}. Edits propagate to every affected frame.`;
+  return `${layerName}, frame ${frameNumber}. Shared cel — affects frames ${presentation.affectedFrames}. Edits propagate to every affected frame.`;
 }
 
 export function sharedCelFrameIndex(
