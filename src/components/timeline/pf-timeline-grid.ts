@@ -17,6 +17,7 @@ import {
 } from '../../editor/timeline-project-state';
 import {
   getCelUnlinkUnavailableReason,
+  buildSharedCelPresentationIndex,
   getSharedCelPresentation,
   sharedCelAccessibleName,
   type SharedCelPresentation,
@@ -439,12 +440,13 @@ export class PFTimelineGrid extends BaseComponent {
       number,
       { tag: FrameTag | null; isFirstOfCollapsed: boolean; isHidden: boolean }
     >,
-    tags: FrameTag[]
+    tags: FrameTag[],
+    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
   ) {
     return html`
       <div class="grid-row">
         ${frames.map((frame, frameIndex) =>
-          this.renderFrameCell(layer, frame, frameIndex, frameRenderInfo, tags)
+          this.renderFrameCell(layer, frame, frameIndex, frameRenderInfo, tags, sharedCels)
         )}
       </div>
     `;
@@ -458,7 +460,8 @@ export class PFTimelineGrid extends BaseComponent {
       number,
       { tag: FrameTag | null; isFirstOfCollapsed: boolean; isHidden: boolean }
     >,
-    tags: FrameTag[]
+    tags: FrameTag[],
+    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
   ) {
     const renderInfo = frameRenderInfo.get(frameIndex);
 
@@ -467,7 +470,7 @@ export class PFTimelineGrid extends BaseComponent {
       return this.renderCollapsedTagCell(renderInfo.tag);
     }
 
-    return this.renderNormalCel(layer, frame, frameIndex, tags);
+    return this.renderNormalCel(layer, frame, frameIndex, tags, sharedCels);
   }
 
   private renderCollapsedTagCell(tag: FrameTag) {
@@ -482,9 +485,15 @@ export class PFTimelineGrid extends BaseComponent {
     `;
   }
 
-  private renderNormalCel(layer: Layer, frame: Frame, frameIndex: number, tags: FrameTag[]) {
+  private renderNormalCel(
+    layer: Layer,
+    frame: Frame,
+    frameIndex: number,
+    tags: FrameTag[],
+    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
+  ) {
     const animation = this.context.animation;
-    const presentation = this.getCelPresentation(layer, frame, frameIndex, tags);
+    const presentation = this.getCelPresentation(layer, frame, frameIndex, tags, sharedCels);
     const isActive =
       layer.id === this.context.layers.activeLayerId.value &&
       frame.id === animation.currentFrameId.value;
@@ -542,7 +551,8 @@ export class PFTimelineGrid extends BaseComponent {
     layer: Layer,
     frame: Frame,
     frameIndex: number,
-    tags: FrameTag[]
+    tags: FrameTag[],
+    sharedCels: ReadonlyMap<string, SharedCelPresentation>,
   ): CelPresentation {
     const animation = this.context.animation;
     const key = animation.getCelKey(layer.id, frame.id);
@@ -550,7 +560,7 @@ export class PFTimelineGrid extends BaseComponent {
     const isRuntimeEmpty = !!cel && animation.isRuntimeEmptyCel(cel);
     const tagColor = this.getTagColorForFrame(frameIndex, tags);
     const resizePreview = this.getResizePreviewForFrame(frameIndex, tags);
-    const sharedCel = getSharedCelPresentation(this.context, layer.id, frame.id);
+    const sharedCel = sharedCels.get(key) ?? null;
 
     return {
       key,
@@ -631,9 +641,10 @@ export class PFTimelineGrid extends BaseComponent {
     const frames = animation.frames.value;
     const tags = animation.tags.value;
     const frameRenderInfo = this.getFrameRenderInfo(tags, frames.length);
+    const sharedCels = buildSharedCelPresentationIndex(this.context);
 
     return html`
-      ${layers.map((layer) => this.renderLayerRow(layer, frames, frameRenderInfo, tags))}
+      ${layers.map((layer) => this.renderLayerRow(layer, frames, frameRenderInfo, tags, sharedCels))}
       <pf-context-menu></pf-context-menu>
       <pf-timeline-tooltip></pf-timeline-tooltip>
     `;
