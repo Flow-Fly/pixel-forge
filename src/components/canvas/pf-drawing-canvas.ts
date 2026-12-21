@@ -278,7 +278,7 @@ export class PFDrawingCanvas extends BaseComponent {
   }
 
   renderCanvas(context: ProjectContext = this.context) {
-    if (!this.ctx || context !== this.context) return;
+    if (!this.ctx) return;
     if (context.frameDifferences.active) {
       this.renderFrameDifferences(context);
       return;
@@ -553,7 +553,10 @@ export class PFDrawingCanvas extends BaseComponent {
   }
 
   private scheduleCanvasRender(context: ProjectContext = this.context) {
-    renderScheduler.scheduleRender(() => this.renderCanvas(context));
+    renderScheduler.scheduleRender(() => {
+      if (context !== this.context) return;
+      this.renderCanvas(context);
+    });
   }
 
   private requestReferenceRedraw() {
