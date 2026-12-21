@@ -234,6 +234,7 @@ export class PFTimelineFrameCells extends BaseComponent {
   private previews = new Map<string, HTMLCanvasElement>();
   private previewCells: HTMLElement[] = [];
   private focusId: string | null = null;
+  private poseScrollLeft: number | null = null;
   private focusScroll: { target: HTMLButtonElement; scrollLeft: number } | null = null;
 
   protected firstUpdated() {
@@ -262,6 +263,12 @@ export class PFTimelineFrameCells extends BaseComponent {
   }
 
   private handleViewportScroll = () => {
+    const poseScrollLeft = this.poseScrollLeft;
+    this.poseScrollLeft = null;
+    if (poseScrollLeft !== null && this.viewport?.scrollLeft === poseScrollLeft) {
+      this.schedulePreviews();
+      return;
+    }
     const focusScroll = this.focusScroll;
     this.focusScroll = null;
     if (
@@ -324,6 +331,11 @@ export class PFTimelineFrameCells extends BaseComponent {
     });
   };
 
+  private routeKeyDown(event: KeyboardEvent) {
+    if (event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    this.handleKeyDown(event);
+  }
+
   private handleKeyDown(event: KeyboardEvent) {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' '].includes(event.key)) {
       event.stopPropagation();
@@ -363,6 +375,7 @@ export class PFTimelineFrameCells extends BaseComponent {
       this.context = context;
       this.focusId = null;
       this.focusScroll = null;
+      this.poseScrollLeft = null;
       this.requestUpdate();
       const stopPreviews = effect(() => {
         void context.project.revision.value;
@@ -377,6 +390,12 @@ export class PFTimelineFrameCells extends BaseComponent {
         for (const canvas of this.previews.values()) canvas.remove();
         this.previews.clear();
         this.schedulePreviews();
+      });
+      const stopReveal = effect(() => {
+        const frameId = context.animation.poseRevealFrameId.value;
+        if (!frameId) return;
+        context.animation.poseRevealFrameId.value = null;
+        this.revealPose(frameId);
       });
       const stopScrubbing = effect(() => {
         const animation = context.animation;
@@ -396,9 +415,31 @@ export class PFTimelineFrameCells extends BaseComponent {
       return () => {
         stopPreviews();
         stopScrubbing();
+        stopReveal();
         context.animation.previewFrameId.value = null;
       };
     });
+  }
+
+  private revealPose(frameId: string) {
+    const frames = this.context.animation.frames.value;
+    const tags = this.context.animation.tags.value;
+    let index = frames.findIndex(frame => frame.id === frameId);
+    while (index > 0 && this.isFrameHidden(index, tags)) index--;
+    const buttons = [...this.renderRoot.querySelectorAll<HTMLButtonElement>('button')];
+    const column = buttons.findIndex(button => button.dataset.frameId === frames[index]?.id);
+    if (column < 0) return;
+    if (this.shadowRoot?.activeElement) {
+      buttons.forEach((button, offset) => { button.tabIndex = offset === column ? 0 : -1; });
+      this.focusId = buttons[column].dataset.frameId!;
+      buttons[column].focus({ preventScroll: true });
+    }
+    const previousScroll = this.viewport?.scrollLeft;
+    this.dispatchEvent(new CustomEvent('frame-focus-scroll', {
+      detail: { column }, bubbles: true, composed: true,
+    }));
+    this.poseScrollLeft = this.viewport && previousScroll !== this.viewport.scrollLeft
+      ? this.viewport.scrollLeft : null;
   }
 
   private selectFrame(frameId: string) {
@@ -581,9 +622,10 @@ export class PFTimelineFrameCells extends BaseComponent {
             data-frame-id=${frame.id}
             tabindex=${frame.id === tabId ? 0 : -1}
             aria-label=${`Frame ${index + 1}, ${frame.duration} milliseconds`}
+            aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
             aria-pressed=${frame.id === currentFrameId}
             aria-description=${ifDefined(affectedFrames)}
-            @keydown=${this.handleKeyDown}
+            @keydown=${this.routeKeyDown}
             @focus=${(e: FocusEvent) => this.handleMouseEnter(e, frame.id, index)}
             @blur=${this.handleMouseLeave}
             class="frame-cell ${index === 0 || (index + 1) % 5 === 0 ? 'tick' : ''} ${frame.id === currentFrameId ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${dragOverClass} ${hasTint ? 'tag-tinted' : ''}"

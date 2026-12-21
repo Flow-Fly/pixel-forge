@@ -42,6 +42,7 @@ class AnimationStore {
   currentFrameId = signal<string>('');
   // Transient timeline scrubbing affects only the Preview panel.
   previewFrameId = signal<string | null>(null);
+  poseRevealFrameId = signal<string | null>(null);
   isPlaying = signal<boolean>(false);
   fps = signal<number>(12);
   onionSkin = signal<OnionSkinSettings>({
