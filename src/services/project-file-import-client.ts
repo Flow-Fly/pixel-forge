@@ -33,7 +33,7 @@ export function importCompressedProject(
       reject(new ImportCommitUncertainError());
     };
     worker.onerror = fail;
-    worker.onmessageerror = fail;
+    worker.addEventListener('messageerror', fail);
     worker.onmessage = (event: MessageEvent<ImportWorkerReply>) => {
       const message = event.data;
       if (!message || message.projectId !== projectId) return fail();

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import pako from 'pako';
 import { importCompressedProject } from '../../src/services/project-file-import-client';
 import { projectRepository } from '../../src/services/persistence/indexed-db';
@@ -58,4 +58,34 @@ describe('compressed import module worker', () => {
       await projectRepository.delete(id);
     }
   });
+});
+
+it('rejects native worker messageerror events immediately after dispatch', async () => {
+  const NativeWorker = globalThis.Worker;
+  let worker: Worker | undefined;
+  vi.stubGlobal(
+    'Worker',
+    class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        worker = this;
+      }
+    }
+  );
+  let failure: unknown;
+  const pending = importCompressedProject(
+    new File(['bytes'], 'generated.pf'),
+    crypto.randomUUID()
+  ).catch((error: unknown) => {
+    failure = error;
+  });
+  try {
+    worker!.dispatchEvent(new MessageEvent('messageerror'));
+    await Promise.resolve();
+    expect(failure).toMatchObject({ name: 'ImportCommitUncertainError' });
+  } finally {
+    worker!.dispatchEvent(new ErrorEvent('error'));
+    await pending;
+    vi.unstubAllGlobals();
+  }
 });

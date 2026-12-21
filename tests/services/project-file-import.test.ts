@@ -311,6 +311,7 @@ describe('compressed worker orchestration', () => {
     vi.stubGlobal(
       'Worker',
       class {
+        addEventListener = vi.fn();
         onmessage = null;
         postMessage = postMessage;
         terminate = terminate;
@@ -349,6 +350,7 @@ describe('compressed worker orchestration', () => {
     vi.stubGlobal(
       'Worker',
       class {
+        addEventListener = vi.fn();
         onerror = null;
         postMessage = postMessage;
         terminate = vi.fn();
@@ -386,6 +388,7 @@ describe('compressed worker protocol failures', () => {
       vi.stubGlobal(
         'Worker',
         class {
+          addEventListener = vi.fn();
           onmessage: ((event: MessageEvent) => void) | null = null;
           terminate = vi.fn();
           postMessage(request: { projectId: string }) {
@@ -417,6 +420,7 @@ describe('compressed worker protocol failures', () => {
     vi.stubGlobal(
       'Worker',
       class {
+        addEventListener = vi.fn();
         onmessage: ((event: MessageEvent) => void) | null = null;
         terminate = vi.fn();
         postMessage(request: { projectId: string }) {
@@ -488,6 +492,7 @@ describe('compressed worker pre-commit behavior', () => {
     vi.stubGlobal(
       'Worker',
       class {
+        addEventListener = vi.fn();
         onmessage: ((event: MessageEvent) => void) | null = null;
         terminate = vi.fn();
         postMessage(request: { projectId: string }) {
