@@ -38,12 +38,25 @@ export function buildSharedCelPresentationIndex(
   context: ProjectContext,
   linkedCelId?: string,
 ): ReadonlyMap<string, SharedCelPresentation> {
+  const groups = collectSharedCelGroups(context, linkedCelId);
+  const index = new Map<string, SharedCelPresentation>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const presentation = createSharedCelPresentation(group);
+    for (const member of group) index.set(member.key, presentation);
+  }
+  return index;
+}
+
+type KeyedSharedCelMember = SharedCelMember & { key: string };
+
+function collectSharedCelGroups(context: ProjectContext, linkedCelId?: string) {
   const frames = context.animation.frames.value;
   const layers = context.layers.layers.value;
   const cels = context.animation.cels.value;
   const frameNumbers = new Map(frames.map((frame, index) => [frame.id, index + 1]));
   const layerIndexes = new Map(layers.map((layer, index) => [layer.id, index]));
-  const groups = new Map<string, (SharedCelMember & { key: string })[]>();
+  const groups = new Map<string, KeyedSharedCelMember[]>();
   for (const [key, cel] of cels) {
     if (!cel.linkedCelId || cel.linkType !== 'hard') continue;
     if (linkedCelId !== undefined && cel.linkedCelId !== linkedCelId) continue;
@@ -63,24 +76,23 @@ export function buildSharedCelPresentationIndex(
     else groups.set(cel.linkedCelId, [member]);
   }
 
-  const index = new Map<string, SharedCelPresentation>();
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    group.sort((first, second) =>
-      first.frameNumber - second.frameNumber ||
-      first.layerIndex - second.layerIndex ||
-      first.key.localeCompare(second.key),
-    );
-    const members = group.map(({ key: _key, ...member }) => member);
-    const presentation = { frameNumbers: members.map((member) => member.frameNumber), members };
-    const shared = { ...presentation, affectedFrames: formatAffectedFrames(members) };
-    for (const member of group) index.set(member.key, shared);
-  }
-  return index;
+  return groups;
+}
+
+function createSharedCelPresentation(group: KeyedSharedCelMember[]): SharedCelPresentation {
+  group.sort((first, second) =>
+    first.frameNumber - second.frameNumber ||
+    first.layerIndex - second.layerIndex ||
+    first.key.localeCompare(second.key),
+  );
+  const members = group.map(({ key: _key, ...member }) => member);
+  const frameNumbers = members.map((member) => member.frameNumber);
+  const usesMultipleLayers = members.some((member) => member.layerId !== members[0].layerId);
+  const affectedFrames = usesMultipleLayers ? formatAffectedFrames(members) : frameNumbers.join(', ');
+  return { frameNumbers, members, affectedFrames };
 }
 
 function formatAffectedFrames(members: readonly SharedCelMember[]): string {
-  const usesMultipleLayers = new Set(members.map((member) => member.layerId)).size > 1;
   const frameLayerNames = new Map<string, number>();
   for (const member of members) {
     const key = `${member.frameNumber}:${member.layerName}`;
@@ -89,7 +101,6 @@ function formatAffectedFrames(members: readonly SharedCelMember[]): string {
 
   return members
     .map((member) => {
-      if (!usesMultipleLayers) return String(member.frameNumber);
       const key = `${member.frameNumber}:${member.layerName}`;
       const layerName = frameLayerNames.get(key) === 1
         ? member.layerName

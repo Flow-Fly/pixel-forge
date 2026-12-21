@@ -384,7 +384,7 @@ export class PFTimelineGrid extends BaseComponent {
    */
   private getResizePreviewForFrame(
     frameIndex: number,
-    tags: FrameTag[],
+    tags: FrameTag[]
   ): { inPreview: boolean; color: string | null } {
     const preview = this.context.animation.tagResizePreview.value;
     if (!preview) return { inPreview: false, color: null };

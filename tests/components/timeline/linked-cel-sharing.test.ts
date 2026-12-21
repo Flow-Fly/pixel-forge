@@ -27,11 +27,19 @@ it.each([1200, 12, 1])('collects 1,200 cels once per render with group size %i',
   setActiveProjectContext(context);
   const sort = vi.spyOn(Array.prototype, 'sort');
   const join = vi.spyOn(Array.prototype, 'join');
-  const snapshot = buildSharedCelPresentationIndex(context);
-  expect(sort.mock.calls.length).toBeLessThanOrEqual(groupSize === 1 ? 0 : 1200 / groupSize);
-  expect(join.mock.calls.filter(([separator]) => separator === ', ').length).toBeLessThanOrEqual(groupSize === 1 ? 0 : 1200 / groupSize);
-  sort.mockRestore();
-  join.mockRestore();
+  let snapshot: ReturnType<typeof buildSharedCelPresentationIndex>;
+  let sortCount: number;
+  let formatCount: number;
+  try {
+    snapshot = buildSharedCelPresentationIndex(context);
+    sortCount = sort.mock.calls.length;
+    formatCount = join.mock.calls.filter(([separator]) => separator === ', ').length;
+  } finally {
+    sort.mockRestore();
+    join.mockRestore();
+  }
+  expect(sortCount).toBeLessThanOrEqual(groupSize === 1 ? 0 : 1200 / groupSize);
+  expect(formatCount).toBeLessThanOrEqual(groupSize === 1 ? 0 : 1200 / groupSize);
   if (groupSize > 1) {
     expect(snapshot.get(context.animation.getCelKey(layer.id, frames[0].id)))
       .toBe(snapshot.get(context.animation.getCelKey(layer.id, frames[1].id)));
@@ -50,9 +58,11 @@ it.each([1200, 12, 1])('collects 1,200 cels once per render with group size %i',
   expect(visited).toBeLessThanOrEqual(1200);
   const buttons = grid.shadowRoot!.querySelectorAll('button.cel');
   expect(buttons).toHaveLength(1200);
+  const groupLabels = Array.from({ length: 1200 / groupSize }, (_, group) =>
+    Array.from({ length: groupSize }, (_, offset) => group * groupSize + offset + 1).join(', '),
+  );
   for (let index = 0; index < buttons.length; index++) {
-    const start = Math.floor(index / groupSize) * groupSize;
-    const affected = Array.from({ length: groupSize }, (_, offset) => start + offset + 1).join(', ');
+    const affected = groupLabels[Math.floor(index / groupSize)];
     expect(buttons[index].getAttribute('aria-label')).toBe(groupSize === 1
       ? `${layer.name}, frame ${index + 1}`
       : `${layer.name}, frame ${index + 1}. Shared cel — affects frames ${affected}. Edits propagate to every affected frame.`);
