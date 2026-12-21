@@ -38,20 +38,9 @@ export function importCompressedProject(
       const message = event.data;
       if (!message || message.projectId !== projectId) return fail();
       stop();
-      if (
-        message.status === 'committed' &&
-        message.compatibility &&
-        Array.isArray(message.compatibility.repairedParentLayerIds) &&
-        Array.isArray(message.compatibility.repairedCelIds) &&
-        Array.isArray(message.compatibility.repairedPaletteEntryIds)
-      ) {
+      if (message.status === 'committed' && validDiagnostics(message.compatibility)) {
         resolve(message.compatibility);
-      } else if (
-        message.status === 'failed' &&
-        message.error &&
-        typeof message.error.name === 'string' &&
-        typeof message.error.message === 'string'
-      ) {
+      } else if (message.status === 'failed' && validError(message.error)) {
         const error =
           message.error.name === 'ProjectAlreadyExistsError'
             ? new ProjectAlreadyExistsError(projectId)
@@ -69,4 +58,15 @@ export function importCompressedProject(
       resolve(null);
     }
   });
+}
+
+function validDiagnostics(value: ProjectCompatibilityDiagnostics): boolean {
+  if (!value) return false;
+  return [value.repairedParentLayerIds, value.repairedCelIds, value.repairedPaletteEntryIds].every(
+    (ids) => Array.isArray(ids) && ids.every((id) => typeof id === 'string')
+  );
+}
+
+function validError(value: { name: string; message: string }): boolean {
+  return !!value && typeof value.name === 'string' && typeof value.message === 'string';
 }

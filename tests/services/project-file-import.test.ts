@@ -89,7 +89,8 @@ describe('ProjectFileImportService', () => {
 
     expect(result).toEqual({ projectId: 'imported-id', opened: true });
     expect(deps.projectLibrary.importProjectFile).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Portrait' }), expect.any(String)
+      expect.objectContaining({ name: 'Portrait' }),
+      expect.any(String)
     );
     expect(deps.workspace.openProject).toHaveBeenCalledWith('imported-id', {
       activate: true,
@@ -293,37 +294,228 @@ describe('compressed worker orchestration', () => {
     const deps = dependencies(false);
     const terminate = vi.fn();
     const postMessage = vi.fn(function (this: Worker, request: { projectId: string }) {
-      queueMicrotask(() => this.onmessage?.({ data: {
-        status: 'committed', projectId: request.projectId,
-        compatibility: { repairedParentLayerIds: [], repairedCelIds: [], repairedPaletteEntryIds: [] },
-      } } as MessageEvent));
+      queueMicrotask(() =>
+        this.onmessage?.({
+          data: {
+            status: 'committed',
+            projectId: request.projectId,
+            compatibility: {
+              repairedParentLayerIds: [],
+              repairedCelIds: [],
+              repairedPaletteEntryIds: [],
+            },
+          },
+        } as MessageEvent)
+      );
     });
-    vi.stubGlobal('Worker', class { onmessage = null; postMessage = postMessage; terminate = terminate; });
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage = null;
+        postMessage = postMessage;
+        terminate = terminate;
+      }
+    );
     try {
       const file = new File(['worker owns decoding'], 'generated.pf');
-      const result = await new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(file);
+      const result = await new ProjectFileImportService({
+        ...deps,
+        importCompressedProject,
+      }).importFile(file);
       expect(result.opened).toBe(false);
       expect(postMessage).toHaveBeenCalledWith({ file, projectId: result.projectId });
       expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
       expect(deps.projectLibrary.deleteProject).not.toHaveBeenCalled();
-      expect(deps.workspace.openProject).toHaveBeenCalledWith(result.projectId, { activate: true, saveActiveContext: true });
-    } finally { vi.unstubAllGlobals(); }
+      expect(deps.workspace.openProject).toHaveBeenCalledWith(result.projectId, {
+        activate: true,
+        saveActiveContext: true,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('inspects only the requested ID after a lost reply and never opens, retries or deletes it', async () => {
-    const deps = { ...dependencies(), projectLibrary: { ...dependencies().projectLibrary, inspectImportedProject: vi.fn(async () => undefined) } };
+    const deps = {
+      ...dependencies(),
+      projectLibrary: {
+        ...dependencies().projectLibrary,
+        inspectImportedProject: vi.fn(async () => undefined),
+      },
+    };
     const postMessage = vi.fn(function (this: Worker) {
       queueMicrotask(() => this.onerror?.(new Event('error') as ErrorEvent));
     });
-    vi.stubGlobal('Worker', class { onerror = null; postMessage = postMessage; terminate = vi.fn(); });
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onerror = null;
+        postMessage = postMessage;
+        terminate = vi.fn();
+      }
+    );
     try {
-      await expect(new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(new File(['bytes'], 'generated.pf'))).rejects.toThrow('communication failed');
+      await expect(
+        new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
+          new File(['bytes'], 'generated.pf')
+        )
+      ).rejects.toThrow('communication failed');
       const request = postMessage.mock.calls[0] as unknown as [{ projectId: string }];
       expect(deps.projectLibrary.inspectImportedProject).toHaveBeenCalledWith(request[0].projectId);
       expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
       expect(deps.projectLibrary.deleteProject).not.toHaveBeenCalled();
       expect(deps.workspace.openProject).not.toHaveBeenCalled();
       expect(deps.telemetry.record).not.toHaveBeenCalled();
-    } finally { vi.unstubAllGlobals(); }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('compressed worker protocol failures', () => {
+  it.each([{ status: 'committed', compatibility: null }, { status: 'failed' }])(
+    'rejects malformed replies without falling back: %j',
+    async (reply) => {
+      const deps = {
+        ...dependencies(),
+        projectLibrary: {
+          ...dependencies().projectLibrary,
+          inspectImportedProject: vi.fn(async () => undefined),
+        },
+      };
+      vi.stubGlobal(
+        'Worker',
+        class {
+          onmessage: ((event: MessageEvent) => void) | null = null;
+          terminate = vi.fn();
+          postMessage(request: { projectId: string }) {
+            queueMicrotask(() =>
+              this.onmessage?.({ data: { ...reply, projectId: request.projectId } } as MessageEvent)
+            );
+          }
+        }
+      );
+      try {
+        await expect(
+          new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
+            new File(['bytes'], 'input.pf')
+          )
+        ).rejects.toThrow('communication failed');
+        expect(deps.projectLibrary.inspectImportedProject).toHaveBeenCalledOnce();
+        expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
+        expect(deps.workspace.openProject).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it('lets a task run while the worker request is pending, then rolls back only its committed ID on open failure', async () => {
+    let deliver: (() => void) | undefined;
+    const deps = dependencies();
+    deps.workspace.openProject.mockRejectedValueOnce(new Error('Hydration failed'));
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage: ((event: MessageEvent) => void) | null = null;
+        terminate = vi.fn();
+        postMessage(request: { projectId: string }) {
+          deliver = () =>
+            this.onmessage?.({
+              data: {
+                status: 'committed',
+                projectId: request.projectId,
+                compatibility: {
+                  repairedParentLayerIds: [],
+                  repairedCelIds: [],
+                  repairedPaletteEntryIds: [],
+                },
+              },
+            } as MessageEvent);
+        }
+      }
+    );
+    try {
+      const pending = new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
+        new File(['bytes'], 'input.pf')
+      );
+      const rejected = expect(pending).rejects.toThrow('Hydration failed');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(deps.workspace.openProject).not.toHaveBeenCalled();
+      expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
+      expect(deliver).toBeTypeOf('function');
+      deliver!();
+      await rejected;
+      const id = deps.workspace.openProject.mock.calls[0][0];
+      expect(deps.projectLibrary.deleteProject).toHaveBeenCalledExactlyOnceWith(id);
+      expect(deps.telemetry.record).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('compressed worker pre-commit behavior', () => {
+  it('falls back before dispatch when worker construction is unavailable', async () => {
+    vi.stubGlobal(
+      'Worker',
+      class {
+        constructor() {
+          throw new Error('Unsupported');
+        }
+      }
+    );
+    const deps = dependencies();
+    try {
+      await new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
+        new File([pako.deflate(JSON.stringify(project()))], 'generated.pf')
+      );
+      expect(deps.projectLibrary.importProjectFile).toHaveBeenCalledOnce();
+      expect(deps.workspace.openProject).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves a reported collision without readback, open, fallback or deletion', async () => {
+    const deps = {
+      ...dependencies(),
+      projectLibrary: {
+        ...dependencies().projectLibrary,
+        inspectImportedProject: vi.fn(async () => undefined),
+      },
+    };
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage: ((event: MessageEvent) => void) | null = null;
+        terminate = vi.fn();
+        postMessage(request: { projectId: string }) {
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: {
+                status: 'failed',
+                projectId: request.projectId,
+                error: { name: 'ProjectAlreadyExistsError', message: 'Collision' },
+              },
+            } as MessageEvent)
+          );
+        }
+      }
+    );
+    try {
+      await expect(
+        new ProjectFileImportService({ ...deps, importCompressedProject }).importFile(
+          new File(['bytes'], 'generated.pf')
+        )
+      ).rejects.toMatchObject({ name: 'ProjectAlreadyExistsError' });
+      expect(deps.projectLibrary.inspectImportedProject).not.toHaveBeenCalled();
+      expect(deps.projectLibrary.importProjectFile).not.toHaveBeenCalled();
+      expect(deps.projectLibrary.deleteProject).not.toHaveBeenCalled();
+      expect(deps.workspace.openProject).not.toHaveBeenCalled();
+      expect(deps.telemetry.record).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

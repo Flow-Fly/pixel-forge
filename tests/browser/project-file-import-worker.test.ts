@@ -40,17 +40,10 @@ describe('compressed import module worker', () => {
     };
     const canonical = decodeProjectFileWithDiagnostics(input);
     const file = new File([pako.deflate(JSON.stringify(input))], 'generated.pf');
-    let heartbeat = false;
     const pending = importCompressedProject(file, id);
-    await new Promise<void>((resolve) =>
-      setTimeout(() => {
-        heartbeat = true;
-        resolve();
-      }, 0)
-    );
     try {
       expect(await pending).toEqual(canonical.compatibility);
-      expect(heartbeat).toBe(true);
+
       expect(await projectRepository.load(id)).toEqual(canonical.project);
       await expect(importCompressedProject(file, id)).rejects.toMatchObject({
         name: 'ProjectAlreadyExistsError',

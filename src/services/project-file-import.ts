@@ -54,31 +54,7 @@ export class ProjectFileImportService {
   }
 
   async importFile(file: File): Promise<ProjectFileImportResult> {
-    const targetId = uuidv4();
-    let compatibility: ProjectFileDecodeResult['compatibility'] | null = null;
-    if (getFileExtension(file.name) === 'pf' && this.importCompressedProject) {
-      try {
-        compatibility = await this.importCompressedProject(file, targetId);
-      } catch (error) {
-        if (error instanceof ImportCommitUncertainError) {
-          try {
-            await this.projectLibrary.inspectImportedProject?.(targetId);
-          } catch {
-            /* Preserve the original communication failure. */
-          }
-        }
-        throw error;
-      }
-    }
-    let projectId = targetId;
-    if (!compatibility) {
-      const decoded = await this.decodeProjectFile(file);
-      compatibility = decoded.compatibility;
-      projectId =
-        getFileExtension(file.name) === 'pf'
-          ? await this.projectLibrary.importProjectFile(decoded.project, targetId)
-          : await this.projectLibrary.importProjectFile(decoded.project);
-    }
+    const { projectId, compatibility } = await this.persistFile(file);
     let openResult: Awaited<ReturnType<ImportWorkspace['openProject']>>;
 
     try {
@@ -101,6 +77,39 @@ export class ProjectFileImportService {
     });
     dispatchProjectCompatibilityWarning(compatibility);
     return { projectId, opened: openResult.ok };
+  }
+
+  private async persistFile(file: File) {
+    const targetId = getFileExtension(file.name) === 'pf' ? uuidv4() : '';
+    let compatibility: ProjectFileDecodeResult['compatibility'] | null = null;
+    if (getFileExtension(file.name) === 'pf' && this.importCompressedProject) {
+      compatibility = await this.persistCompressedFile(file, targetId);
+    }
+    let projectId = targetId;
+    if (!compatibility) {
+      const decoded = await this.decodeProjectFile(file);
+      compatibility = decoded.compatibility;
+      projectId =
+        getFileExtension(file.name) === 'pf'
+          ? await this.projectLibrary.importProjectFile(decoded.project, targetId)
+          : await this.projectLibrary.importProjectFile(decoded.project);
+    }
+    return { projectId, compatibility };
+  }
+
+  private async persistCompressedFile(file: File, targetId: string) {
+    try {
+      return await this.importCompressedProject!(file, targetId);
+    } catch (error) {
+      if (error instanceof ImportCommitUncertainError) {
+        try {
+          await this.projectLibrary.inspectImportedProject?.(targetId);
+        } catch {
+          // Preserve the original communication failure.
+        }
+      }
+      throw error;
+    }
   }
 
   importFiles(files: Iterable<File>): Promise<ProjectFileImportOutcome[]> {

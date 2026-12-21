@@ -97,6 +97,7 @@ export class ProjectLibraryService {
     return id;
   }
 
+  // fallow-ignore-next-line unused-class-member -- Called through the import dependency interface.
   async inspectImportedProject(id: string): Promise<void> {
     await this.repository.load(id);
   }
