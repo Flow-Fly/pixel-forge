@@ -103,7 +103,9 @@ it('keeps short rows complete and preserves native Tab across a layer boundary',
 
 it('reveals logical header End and Home destinations without changing the playhead', async () => {
   const context = project(3000);
-  const { cells } = await mount();
+  context.layers.activeLayerId.value = 'layer-0';
+  context.animation.currentFrameId.value = 'frame-1499';
+  const { cells, grid } = await mount();
   const first = cells.shadowRoot!.querySelector<HTMLButtonElement>('button')!;
   first.focus();
   await userEvent.keyboard('{End}');
@@ -117,34 +119,53 @@ it('reveals logical header End and Home destinations without changing the playhe
   expect(cells.shadowRoot!.activeElement?.getAttribute('aria-label')).toBe(
     'Frame 1, 100 milliseconds'
   );
-  expect(context.animation.currentFrameId.value).toBe('frame-0');
+  expect(context.animation.currentFrameId.value).toBe('frame-1499');
+  expect(
+    cells.shadowRoot!.querySelector('button[aria-pressed=true]')?.getAttribute('aria-label')
+  ).toBe('Frame 1500, 100 milliseconds');
+  expect(
+    grid.shadowRoot!.querySelector('button[aria-current=true]')?.getAttribute('aria-label')
+  ).toBe('Layer 1, frame 1500');
 });
 
 it('bounds the visual projection of a generated 2400-frame collapsed timeline', async () => {
   const context = project(2400);
   const originalCel = [...context.animation.cels.value.values()][0];
-  const firstKey = context.animation.getCelKey('layer-0', 'frame-0');
-  const lastKey = context.animation.getCelKey('layer-0', 'frame-2399');
-  context.animation.cels.value = new Map([
-    [firstKey, { ...originalCel, layerId: 'layer-0', frameId: 'frame-0' }],
-    [lastKey, { ...originalCel, layerId: 'layer-0', frameId: 'frame-2399' }],
-  ]);
-  context.animation.linkCels([firstKey, lastKey], 'hard');
+  context.layers.activeLayerId.value = 'layer-0';
+  const links = ['frame-0', 'frame-155', 'frame-2399'];
+  const cels = new Map(
+    links.map((frameId) => [
+      context.animation.getCelKey('layer-0', frameId),
+      { ...originalCel, layerId: 'layer-0', frameId },
+    ])
+  );
+  context.animation.cels.value = cels;
+  context.animation.linkCels([...cels.keys()], 'hard');
   const tag = context.animation.addFrameTag('Generated collapsed range', '#ff0000', 100, 199)!;
   context.animation.toggleTagCollapsed(tag);
   const { viewport, cells, grid } = await mount();
   expect(viewport.scrollWidth).toBe(2301 * 32);
   expect(
     grid.shadowRoot!.querySelector(
-      '[aria-label="Layer 1, frame 1. Shared cel — affects frames 1, 2400. Edits propagate to every affected frame."]'
+      '[aria-label="Layer 1, frame 1. Shared cel — affects frames 1, 156, 2400. Edits propagate to every affected frame."]'
     )
   ).not.toBeNull();
+  expect(grid.shadowRoot!.querySelector('[data-frame-id="frame-155"]')).toBeNull();
   viewport.scrollLeft = 3200;
   viewport.dispatchEvent(new Event('scroll'));
   await settle();
   expect(cells.shadowRoot!.querySelectorAll('button').length).toBeLessThan(80);
   expect(grid.shadowRoot!.querySelectorAll('button.cel').length).toBeLessThan(240);
   expect(grid.shadowRoot!.querySelectorAll('.collapsed-tag')).toHaveLength(3);
+  const representative = cells.shadowRoot!.querySelector<HTMLButtonElement>(
+    'button[data-frame-id="frame-100"]'
+  )!;
+  expect(representative.getAttribute('aria-description')).toBe('Shared cel affects frames 156.');
+  representative.focus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(cells.shadowRoot!.activeElement?.getAttribute('aria-label')).toBe(
+    'Frame 201, 100 milliseconds'
+  );
 });
 
 it('keeps logical Tab order across a long render window and between layer rows', async () => {

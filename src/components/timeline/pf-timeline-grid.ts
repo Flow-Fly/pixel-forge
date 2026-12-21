@@ -219,7 +219,7 @@ export class PFTimelineGrid extends BaseComponent {
   connectedCallback() {
     super.connectedCallback();
     this.subscribeToActiveProjectContext((context) => {
-      (this.shadowRoot?.activeElement as HTMLElement | null)?.blur();
+      this.renderRoot.querySelector<HTMLButtonElement>('button:focus')?.blur();
       this.context = context;
       this.requestUpdate();
     });
@@ -417,8 +417,10 @@ export class PFTimelineGrid extends BaseComponent {
     };
     // The final column also sets the scroll extent when the timeline ends in a collapsed tag.
     const last = columns.length - 1;
-    const pins = [nextButton(0, 1), nextButton(last, -1), last];
-    const focused = this.shadowRoot?.activeElement as HTMLElement | null;
+    const playhead = this.context.animation.currentFrameId.value;
+    const active = columns.findIndex((column) => column.frame.id === playhead);
+    const pins = [nextButton(0, 1), nextButton(last, -1), last, active];
+    const focused = this.renderRoot.querySelector<HTMLButtonElement>('button.cel:focus');
     if (focused?.dataset.frameId) {
       const current = columns.findIndex((column) => column.frame.id === focused.dataset.frameId);
       pins.push(nextButton(current - 1, -1), current, nextButton(current + 1, 1));

@@ -1,6 +1,7 @@
 import { effect } from '../../../core/signal';
 import { compositeFrame } from '../../../utils/canvas-utils';
 import { html, css } from 'lit';
+import { classMap } from 'lit/directives/class-map.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -286,7 +287,7 @@ export class PFTimelineFrameCells extends BaseComponent {
     if (reveal && this.viewport?.scrollLeft === reveal.scrollLeft) {
       // A pose shortcut outside the header reveals the playhead without stealing focus.
       if (!reveal.frameId) return;
-      const target = this.shadowRoot?.activeElement as HTMLButtonElement | null;
+      const target = this.renderRoot.querySelector<HTMLButtonElement>('button:focus');
       const column = this.view.columns[Number(target?.dataset.column)];
       if (target && column?.frame.id === reveal.frameId) {
         this.showFrameMetadata(target, reveal.frameId, column.index);
@@ -295,6 +296,26 @@ export class PFTimelineFrameCells extends BaseComponent {
     }
     this.handleMouseLeave();
   };
+
+  private getPreviewCanvas(frameId: string, context: ProjectContext) {
+    const cached = this.previews.get(frameId);
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    const width = context.project.width.value;
+    const height = context.project.height.value;
+    const scale = Math.min(1, 64 / Math.max(width, height));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.scale(canvas.width / width, canvas.height / height);
+      compositeFrame(frameId, ctx, { context });
+    }
+    this.previews.set(frameId, canvas);
+    return canvas;
+  }
 
   private schedulePreviews = () => {
     if (this.pendingDraw || !this.isConnected) return;
@@ -314,22 +335,7 @@ export class PFTimelineFrameCells extends BaseComponent {
         cell.style.transformOrigin = previewTransformOrigin(left, this.viewport.clientWidth);
         const frameId = cell.dataset.frameId!;
         retained.add(frameId);
-        let canvas = this.previews.get(frameId);
-        if (!canvas) {
-          canvas = document.createElement('canvas');
-          const width = context.project.width.value;
-          const height = context.project.height.value;
-          const scale = Math.min(1, 64 / Math.max(width, height));
-          canvas.width = Math.max(1, Math.round(width * scale));
-          canvas.height = Math.max(1, Math.round(height * scale));
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.scale(canvas.width / width, canvas.height / height);
-            compositeFrame(frameId, ctx, { context });
-          }
-          this.previews.set(frameId, canvas);
-        }
+        const canvas = this.getPreviewCanvas(frameId, context);
         if (canvas.parentElement !== cell) cell.replaceChildren(canvas);
       }
       for (const [id, canvas] of this.previews) {
@@ -393,7 +399,7 @@ export class PFTimelineFrameCells extends BaseComponent {
     super.connectedCallback();
     if (this.hasUpdated) this.firstUpdated();
     this.subscribeToActiveProjectContext((context) => {
-      (this.shadowRoot?.activeElement as HTMLElement | null)?.blur();
+      this.renderRoot.querySelector<HTMLButtonElement>('button:focus')?.blur();
       this.context = context;
       this.focusId = null;
       this.focusScroll = null;
@@ -462,7 +468,7 @@ export class PFTimelineFrameCells extends BaseComponent {
     const column = columns.find(
       ({ position }) => (columns[position + 1]?.index ?? frames.value.length) > index
     );
-    if (column) this.revealColumn(column, !!this.shadowRoot?.activeElement);
+    if (column) this.revealColumn(column, !!this.renderRoot.querySelector('button:focus'));
   }
 
   private selectFrame(frameId: string) {
@@ -616,11 +622,10 @@ export class PFTimelineFrameCells extends BaseComponent {
     const tags = animation.tags.value;
     const view = this.view;
     const { columns } = view;
-    const tab =
-      columns.find((column) => column.frame.id === this.focusId) ??
-      columns.find((column) => column.frame.id === currentFrameId) ??
-      columns[0];
+    const active = columns.find((column) => column.frame.id === currentFrameId);
+    const tab = columns.find((column) => column.frame.id === this.focusId) ?? active ?? columns[0];
     const pins = tab ? [tab.position] : [];
+    if (active) pins.push(active.position);
     if (this.draggedFrameIndex !== null) {
       pins.push(columns.findIndex((column) => column.index === this.draggedFrameIndex));
     }
@@ -650,7 +655,15 @@ export class PFTimelineFrameCells extends BaseComponent {
               @keydown=${this.routeKeyDown}
               @focus=${(e: FocusEvent) => this.handleMouseEnter(e, frame.id, index)}
               @blur=${this.handleMouseLeave}
-              class="frame-cell ${index === 0 || (index + 1) % 5 === 0 ? 'tick' : ''} ${frame.id === currentFrameId ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${dragOverClass} ${hasTint ? 'tag-tinted' : ''}"
+              class=${classMap({
+                'frame-cell': true,
+                tick: index === 0 || (index + 1) % 5 === 0,
+                active: frame.id === currentFrameId,
+                dragging: isDragging,
+                'drag-over-left': dragOverClass === 'drag-over-left',
+                'drag-over-right': dragOverClass === 'drag-over-right',
+                'tag-tinted': hasTint,
+              })}
               style="margin-inline-start: ${gap}px; ${hasTint ? `--tag-tint-color: ${tagColor}` : ''}"
               @click=${() => {
                 this.focusId = frame.id;
@@ -678,6 +691,6 @@ export class PFTimelineFrameCells extends BaseComponent {
 
 function previewTransformOrigin(left: number, viewportWidth: number): string {
   if (left < 12) return 'left center';
-  if (left + 32 > viewportWidth - 12) return 'right center';
+  if (left + FRAME_WIDTH > viewportWidth - 12) return 'right center';
   return 'center';
 }
