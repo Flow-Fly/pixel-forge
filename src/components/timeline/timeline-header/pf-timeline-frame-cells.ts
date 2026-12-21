@@ -216,12 +216,7 @@ export class PFTimelineFrameCells extends BaseComponent {
       for (let index = start; index < end; index++) {
         const cell = cells[index];
         const left = index * 32 - this.viewport.scrollLeft;
-        cell.style.transformOrigin =
-          left < 12
-            ? 'left center'
-            : left + 32 > this.viewport.clientWidth - 12
-              ? 'right center'
-              : 'center';
+        cell.style.transformOrigin = previewTransformOrigin(left, this.viewport.clientWidth);
         const frameId = cell.dataset.frameId!;
         retained.add(frameId);
         let canvas = this.previews.get(frameId);
@@ -483,4 +478,10 @@ export class PFTimelineFrameCells extends BaseComponent {
       })}
     </span>`;
   }
+}
+
+function previewTransformOrigin(left: number, viewportWidth: number): string {
+  if (left < 12) return 'left center';
+  if (left + 32 > viewportWidth - 12) return 'right center';
+  return 'center';
 }
