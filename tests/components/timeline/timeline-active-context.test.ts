@@ -498,4 +498,47 @@ describe('timeline active project context binding', () => {
     expect(contextB.layers.layers.value[0].name).toBe('Layer B');
     expect(contextB.history.undoStack.value).toHaveLength(0);
   });
+  it('deduplicates cross-layer frame impacts and excludes unrelated, soft and singleton groups', async () => {
+    const context = createContext('Generated impact');
+    const { firstLayer, secondLayer, first, second } = createCrossLayerHardLinkedCels(context);
+    setActiveProjectContext(context);
+    const header = await createTimelineHeader();
+    const cells = header.shadowRoot!.querySelector<PFTimelineFrameCells>('pf-timeline-frame-cells')!;
+    await cells.updateComplete;
+    const impacts = () => [...cells.shadowRoot!.querySelectorAll<HTMLElement>('[aria-description]')];
+    expect(impacts().map(element => element.dataset.frameId)).toEqual([first.id, second.id]);
+    expect(impacts()[0].getAttribute('aria-description')).toBe('Shared cel affects frames 1.');
+
+    context.layers.setActiveLayer(firstLayer.id);
+    context.animation.goToFrame(second.id);
+    await waitForContextRender(header);
+    await cells.updateComplete;
+    expect(impacts()).toHaveLength(0);
+    context.layers.setActiveLayer(secondLayer.id);
+    const hardCels = context.animation.cels.value;
+    context.animation.cels.value = new Map([...hardCels].map(([key, cel]) => [key, { ...cel, linkType: 'soft' as const }]));
+    await waitForContextRender(header);
+    await cells.updateComplete;
+    expect(impacts()).toHaveLength(0);
+
+    const activeKey = context.animation.getCelKey(secondLayer.id, second.id);
+    context.animation.cels.value = new Map([...hardCels].map(([key, cel]) => [key,
+      key === activeKey ? cel : { ...cel, linkedCelId: undefined, linkType: undefined },
+    ]));
+    await waitForContextRender(header);
+    await cells.updateComplete;
+    expect(impacts()).toHaveLength(0);
+  });
+
+  it('does not expose frame impacts for duplicated runtime-empty artwork', async () => {
+    const context = createContext('Generated empty impact');
+    context.animation.addFrame(true);
+    setActiveProjectContext(context);
+    const header = await createTimelineHeader();
+    const cells = header.shadowRoot!.querySelector<PFTimelineFrameCells>('pf-timeline-frame-cells')!;
+    await cells.updateComplete;
+    expect(header.shadowRoot!.querySelector('[data-shared-cel-context]')).toBeNull();
+    expect(cells.shadowRoot!.querySelector('[aria-description]')).toBeNull();
+  });
+
 });

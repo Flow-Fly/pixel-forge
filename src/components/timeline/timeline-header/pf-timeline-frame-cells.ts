@@ -1,11 +1,12 @@
 import { effect } from '../../../core/signal';
 import { compositeFrame } from '../../../utils/canvas-utils';
 import { html, css } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { ifDefined } from 'lit/directives/if-defined.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { BaseComponent } from '../../../core/base-component';
 import { defaultProjectContext, type ProjectContext } from '../../../stores/project-context';
 import { ReorderFrameCommand } from '../../../commands/animation-commands';
-import type { FrameTag } from '../../../types/animation';
+import type { Frame, FrameTag } from '../../../types/animation';
 
 @customElement('pf-timeline-frame-cells')
 export class PFTimelineFrameCells extends BaseComponent {
@@ -36,6 +37,20 @@ export class PFTimelineFrameCells extends BaseComponent {
       position: relative;
       box-sizing: border-box;
       flex-shrink: 0;
+    }
+
+    .frame-cell[aria-description]::after {
+      content: '';
+      position: absolute;
+      inset-inline: 3px;
+      bottom: 1px;
+      height: 5px;
+      border: 2px solid var(--pf-color-text-main, white);
+      border-top: 0;
+      border-radius: 0 0 2px 2px;
+      pointer-events: none;
+      opacity: var(--shared-impact-opacity, 0);
+      z-index: 4;
     }
 
     .frame-cell:hover {
@@ -205,6 +220,8 @@ export class PFTimelineFrameCells extends BaseComponent {
       border-right: 2px solid var(--pf-color-accent);
     }
   `;
+
+  @property({ attribute: false }) sharedFrameIds: ReadonlySet<string> = new Set();
 
   @state() private draggedFrameIndex: number | null = null;
   @state() private dragOverFrameIndex: number | null = null;
@@ -516,11 +533,30 @@ export class PFTimelineFrameCells extends BaseComponent {
     return null;
   }
 
+  private getSharedImpact(frames: Frame[], tags: FrameTag[]): Map<string, string> {
+    if (this.sharedFrameIds.size === 0) return new Map();
+    const sharedImpact = new Map<string, number[]>();
+    let representative = '';
+    frames.forEach((frame, index) => {
+      if (!this.isFrameHidden(index, tags)) representative = frame.id;
+      if (!this.sharedFrameIds.has(frame.id)) return;
+      const numbers = sharedImpact.get(representative) ?? [];
+      numbers.push(index + 1);
+      sharedImpact.set(representative, numbers);
+    });
+
+    return new Map([...sharedImpact].map(([frameId, numbers]) => [
+      frameId, `Shared cel affects frames ${numbers.join(', ')}.`,
+    ]));
+  }
+
   render() {
     const animation = this.context.animation;
     const frames = animation.frames.value;
     const currentFrameId = animation.currentFrameId.value;
     const tags = animation.tags.value;
+
+    const sharedImpact = this.getSharedImpact(frames, tags);
 
     const visibleFrames = frames.filter((_, index) => !this.isFrameHidden(index, tags));
     const tabId = visibleFrames.some((frame) => frame.id === this.focusId)
@@ -533,6 +569,7 @@ export class PFTimelineFrameCells extends BaseComponent {
           return '';
         }
 
+        const affectedFrames = sharedImpact.get(frame.id);
         const isDragging = this.draggedFrameIndex === index;
         const dragOverClass = this.getDragOverClass(index);
         const tagColor = this.getTagColorForFrame(index, tags);
@@ -545,6 +582,7 @@ export class PFTimelineFrameCells extends BaseComponent {
             tabindex=${frame.id === tabId ? 0 : -1}
             aria-label=${`Frame ${index + 1}, ${frame.duration} milliseconds`}
             aria-pressed=${frame.id === currentFrameId}
+            aria-description=${ifDefined(affectedFrames)}
             @keydown=${this.handleKeyDown}
             @focus=${(e: FocusEvent) => this.handleMouseEnter(e, frame.id, index)}
             @blur=${this.handleMouseLeave}

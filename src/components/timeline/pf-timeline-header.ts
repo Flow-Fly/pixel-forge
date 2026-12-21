@@ -1,4 +1,5 @@
 import { html, css } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
 import { customElement, state, query } from 'lit/decorators.js';
 import { BaseComponent } from '../../core/base-component';
 import { defaultProjectContext } from '../../stores/project-context';
@@ -31,6 +32,7 @@ import {
   formatAffectedFrames,
   getCelUnlinkUnavailableReason,
   getSharedCelPresentation,
+  type SharedCelPresentation,
   sharedCelFrameIndex,
 } from './linked-cel-sharing';
 
@@ -85,6 +87,16 @@ export class PFTimelineHeader extends BaseComponent {
       font-size: 10px;
       text-transform: none;
       z-index: 6;
+    }
+
+    .linked-cel-context:focus-within ~ pf-timeline-frame-cells {
+      --shared-impact-opacity: 1;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .linked-cel-context:hover ~ pf-timeline-frame-cells {
+        --shared-impact-opacity: 1;
+      }
     }
 
     .linked-cel-context strong {
@@ -649,13 +661,12 @@ export class PFTimelineHeader extends BaseComponent {
     );
   }
 
-  private renderSharedCelContext() {
+  private renderSharedCelContext(sharedCel: SharedCelPresentation | null) {
     const context = this.context;
     const layerId = context.layers.activeLayerId.value;
     const frameId = context.animation.currentFrameId.value;
     if (!layerId || !frameId) return '';
 
-    const sharedCel = getSharedCelPresentation(context, layerId, frameId);
     if (!sharedCel) return '';
 
     const frameIndex = sharedCelFrameIndex(context.animation.frames.value, frameId);
@@ -692,8 +703,12 @@ export class PFTimelineHeader extends BaseComponent {
   }
 
   render() {
+    const layerId = this.context.layers.activeLayerId.value;
+    const frameId = this.context.animation.currentFrameId.value;
+    const sharedCel = layerId ? getSharedCelPresentation(this.context, layerId, frameId) : null;
+    const sharedFrameIds = new Set(sharedCel?.members.map(member => member.frameId));
     return html`
-      ${this.renderSharedCelContext()}
+      ${keyed(this.context, this.renderSharedCelContext(sharedCel))}
       <pf-timeline-tag-bars
         .resizingTagId=${this.resizingTagId}
         @tag-context-menu=${this.handleTagContextMenu}
@@ -703,6 +718,7 @@ export class PFTimelineHeader extends BaseComponent {
       ></pf-timeline-tag-bars>
 
       <pf-timeline-frame-cells
+        .sharedFrameIds=${sharedFrameIds}
         @frame-context-menu=${this.handleFrameContextMenu}
         @frame-hover-start=${this.handleFrameHoverStart}
         @frame-hover-end=${this.handleFrameHoverEnd}

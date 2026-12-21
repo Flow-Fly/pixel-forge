@@ -443,3 +443,95 @@ describe('linked cel sharing in Chromium', () => {
     await drawIndependentlyAfterUnlink(journey);
   });
 });
+
+it('reveals only shared frame headers on indicator inspection and projects collapsed members', async () => {
+  const context = createProjectContext();
+  contexts.push(context);
+  const layer = createNonAdjacentHardLinkedCels(context);
+  context.animation.addFrame(false);
+  context.animation.addFrame(false);
+  const frames = context.animation.frames.value;
+  context.animation.linkCels(
+    [0, 2, 4].map((index) => context.animation.getCelKey(layer.id, frames[index].id)),
+    'hard'
+  );
+  context.animation.goToFrame(frames[2].id);
+  setActiveProjectContext(context);
+  const timeline = document.createElement('pf-timeline');
+  timeline.style.cssText = 'width:600px;height:320px';
+  const outside = document.createElement('button');
+  outside.textContent = 'Outside timeline';
+  document.body.append(timeline, outside);
+  const settle = async () => {
+    for (let index = 0; index < 3; index++) await new Promise(requestAnimationFrame);
+  };
+  await settle();
+  const header = timeline.shadowRoot!.querySelector('pf-timeline-header')!;
+  const cells = header.shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  const bar = header.shadowRoot!.querySelector<HTMLElement>('[data-shared-cel-context]')!;
+  const button = bar.querySelector('button')!;
+  const headers = () => [...cells.shadowRoot!.querySelectorAll<HTMLButtonElement>('.frame-cell')];
+  const visibleCues = () =>
+    headers()
+      .filter(
+        (element) =>
+          getComputedStyle(element, '::after').opacity === '1' &&
+          getComputedStyle(element, '::after').content !== 'none'
+      )
+      .map((element) => element.dataset.frameId);
+  const before = {
+    frame: context.animation.currentFrameId.value,
+    selection: context.animation.selectedCelKeys.value,
+    cels: context.animation.cels.value,
+    revision: context.project.revision.value,
+    width: headers().map((element) => element.getBoundingClientRect().width),
+  };
+  expect(visibleCues()).toEqual([]);
+  expect(bar.tabIndex).toBe(-1);
+  await page
+    .getByRole('group', { name: 'Shared cel — affects frames 1, 3, 5', exact: true })
+    .hover();
+  expect(visibleCues()).toEqual([frames[0].id, frames[2].id, frames[4].id]);
+  expect(headers().map((element) => element.getBoundingClientRect().width)).toEqual(before.width);
+  expect(context.animation.currentFrameId.value).toBe(before.frame);
+  expect(context.animation.selectedCelKeys.value).toBe(before.selection);
+  expect(context.animation.cels.value).toBe(before.cels);
+  expect(context.project.revision.value).toBe(before.revision);
+  expect(context.animation.previewFrameId.value).toBeNull();
+  await page.getByRole('button', { name: 'Outside timeline', exact: true }).hover();
+  expect(visibleCues()).toEqual([]);
+  button.focus();
+  expect(visibleCues()).toEqual([frames[0].id, frames[2].id, frames[4].id]);
+  button.blur();
+  expect(visibleCues()).toEqual([]);
+
+  const tagId = context.animation.addFrameTag('Generated collapsed range', '#336699', 1, 4)!;
+  context.animation.toggleTagCollapsed(tagId);
+  const tags = context.animation.tags.value;
+  await settle();
+  button.focus();
+  expect(visibleCues()).toEqual([frames[0].id, frames[1].id]);
+  const representative = headers()[1];
+  expect(representative.getAttribute('aria-description')).toBe('Shared cel affects frames 3, 5.');
+  expect(representative.getAttribute('aria-label')).toBe(
+    `Frame 2, ${frames[1].duration} milliseconds`
+  );
+  expect(context.animation.tags.value).toBe(tags);
+  expect(context.animation.previewFrameId.value).toBeNull();
+  button.click();
+  await settle();
+  expect(header.shadowRoot!.querySelector('[data-shared-cel-context]')).toBeNull();
+  expect(visibleCues()).toEqual([]);
+  context.animation.goToFrame(frames[0].id);
+  await settle();
+  header.shadowRoot!.querySelector<HTMLButtonElement>('[data-shared-cel-context] button')!.focus();
+  expect(visibleCues()).toEqual([frames[0].id, frames[1].id]);
+  const other = createProjectContext();
+  contexts.push(other);
+  setActiveProjectContext(other);
+  await settle();
+  expect(visibleCues()).toEqual([]);
+  expect(header.shadowRoot!.activeElement).toBeNull();
+  expect(other.animation.previewFrameId.value).toBeNull();
+  timeline.remove();
+});
