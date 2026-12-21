@@ -74,9 +74,15 @@ export function rebuildCanvasFromIndices(
   const data = imageData.data;
   const existingData = ctx.getImageData(0, 0, width, height).data;
 
+  const colors: Array<[number, number, number, number] | undefined> = [];
   for (let i = 0; i < indexBuffer.length; i++) {
     const paletteIndex = indexBuffer[i];
-    const [r, g, b, a] = indexToRgba(paletteIndex, palette);
+    let rgba = colors[paletteIndex];
+    if (!rgba) {
+      rgba = indexToRgba(paletteIndex, palette);
+      colors[paletteIndex] = rgba;
+    }
+    const [r, g, b, a] = rgba;
 
     const pixelOffset = i * 4;
     data[pixelOffset] = r;
