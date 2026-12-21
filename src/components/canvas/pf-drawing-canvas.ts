@@ -1,3 +1,4 @@
+import { inspectPalettePixels } from './palette-inspection';
 import { compareFramePixels } from './frame-differences';
 import { compositeFrame } from '../../utils/canvas-utils';
 import { html, css, type PropertyValueMap } from 'lit';
@@ -284,6 +285,21 @@ export class PFDrawingCanvas extends BaseComponent {
       return;
     }
 
+    const inspection = context.paletteInspection.active;
+    if (inspection) {
+      if (context.paletteInspection.count.value === null) {
+        const scratch = document.createElement('canvas');
+        scratch.width = this.width;
+        scratch.height = this.height;
+        const target = scratch.getContext('2d')!;
+        compositeFrame(inspection.frameId, target, { context });
+        const pixels = target.getImageData(0, 0, this.width, this.height);
+        const count = inspectPalettePixels(pixels, inspection.color);
+        this.ctx.putImageData(pixels, 0, 0);
+        context.paletteInspection.count.value = count;
+      }
+      return;
+    }
     this.renderArtworkCanvas(context);
   }
 
@@ -610,6 +626,7 @@ export class PFDrawingCanvas extends BaseComponent {
 
   disconnectedCallback() {
     this.context.frameDifferences.clear();
+    this.context.paletteInspection.clear();
     window.removeEventListener('pf-cancel-active-stroke', this.handleCancelActiveStrokeEvent);
     this.cancelActiveStroke();
     this.clearToolPreview();
@@ -1014,6 +1031,7 @@ export class PFDrawingCanvas extends BaseComponent {
     // Access signals to register them with SignalWatcher for reactive updates
     // This ensures canvas re-renders when these values change
     void this.context.frameDifferences.active;
+    void this.context.paletteInspection.active;
     void this.context.history.version.value;
     void this.context.layers.layers.value;
     void this.context.animation.currentFrameId.value;

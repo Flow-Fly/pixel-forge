@@ -1,3 +1,4 @@
+import { createPaletteInspectionStore } from './palette-inspection-store';
 import { createFrameDifferenceStore } from "./frame-difference-store";
 import { signal } from "../core/signal";
 import { createAnimationStore } from "./animation/store";
@@ -112,6 +113,7 @@ function createProjectContextStores(
 }
 
 export class ProjectContext {
+  readonly paletteInspection: ReturnType<typeof createPaletteInspectionStore>;
   readonly frameDifferences: ReturnType<typeof createFrameDifferenceStore>;
   readonly animation: ProjectAnimationStore;
   readonly colors: ProjectColorStore;
@@ -157,6 +159,7 @@ export class ProjectContext {
     this.selection = stores.selection;
     this.viewport = stores.viewport;
 
+    this.paletteInspection = createPaletteInspectionStore(this);
     this.frameDifferences = createFrameDifferenceStore(this);
     this.start();
   }
@@ -177,6 +180,7 @@ export class ProjectContext {
     if (!this.started) return;
 
     this.frameDifferences.clear();
+    this.paletteInspection.clear();
     this.animation.dispose();
     this.started = false;
     this.disposed = true;
@@ -200,7 +204,9 @@ export function getActiveProjectContext(): ProjectContext {
 export function setActiveProjectContext(context: ProjectContext): ProjectContext {
   const previousContext = activeProjectContext.value;
   previousContext.frameDifferences.clear();
+  previousContext.paletteInspection.clear();
   context.frameDifferences.clear();
+  context.paletteInspection.clear();
   activeProjectContext.value = context;
   return previousContext;
 }
