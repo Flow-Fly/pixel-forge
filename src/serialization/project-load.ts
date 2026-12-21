@@ -4,6 +4,7 @@ import type { ProjectCompatibilityDiagnostics, ProjectFile } from '../types/proj
 import { loadImageDataToCanvas } from '../utils/canvas-binary';
 import { buildIndexBufferFromCanvas, rebuildCanvasFromIndices } from '../utils/indexed-color';
 import { markRuntimeEmptyCanvas } from '../stores/animation/empty-cel';
+import { addOpaqueCanvasColors } from '../stores/animation/index-buffer';
 import { getCelKey } from '../stores/animation/types';
 import { buildColorMaps, getColorIndex, getColorByIndex, findClosestColorIndex } from '../stores/palette/indexed-color';
 import { MAX_PALETTE_SIZE } from '../stores/palette/types';
@@ -17,7 +18,9 @@ export interface PreparedProjectAnimation {
   tags: FrameTag[];
 }
 
-export async function prepareProjectForLoad(file: ProjectFile) {
+export async function prepareProjectForLoad(file: ProjectFile, isDisposed: () => boolean) {
+  const rasterJobs: Array<{ data: Uint8Array; canvas: HTMLCanvasElement }> = [];
+  let preparedCount = 0;
   const layers: Layer[] = [];
   for (const source of file.layers) {
     const layer: Layer = {
@@ -33,9 +36,10 @@ export async function prepareProjectForLoad(file: ProjectFile) {
         : { bytes: new Uint8Array(0), mimeType: 'application/octet-stream', x: 0, y: 0, scale: 1, position: 'below' };
     } else if (source.type !== 'group') {
       layer.canvas = createLoadCanvas(file);
-      if (hasProjectImageData(source.data)) await loadImageDataToCanvas(source.data, layer.canvas);
+      if (hasProjectImageData(source.data)) rasterJobs.push({ data: source.data, canvas: layer.canvas });
     }
     layers.push(layer);
+    if (++preparedCount % 64 === 0) await yieldProjectLoad(isDisposed);
   }
   const emptyCanvas = markRuntimeEmptyCanvas(createLoadCanvas(file));
   const frames: Frame[] = [];
@@ -51,6 +55,7 @@ export async function prepareProjectForLoad(file: ProjectFile) {
       cels.set(getCelKey(layer.id, source.id), {
         id: storedByLayer.get(layer.id)?.id ?? crypto.randomUUID(), layerId: layer.id, frameId: source.id, canvas: emptyCanvas,
       });
+      if (++preparedCount % 64 === 0) await yieldProjectLoad(isDisposed);
     }
     for (const stored of source.cels) {
       const cel = cels.get(getCelKey(stored.layerId, source.id));
@@ -61,7 +66,7 @@ export async function prepareProjectForLoad(file: ProjectFile) {
       if (hasImage || stored.indexData?.length || stored.linkedCelId || stored.textCelData) {
         cel.canvas = createLoadCanvas(file);
       }
-      if (hasImage) await loadImageDataToCanvas(stored.data, cel.canvas);
+      if (hasImage) rasterJobs.push({ data: stored.data, canvas: cel.canvas });
       if (stored.indexData) {
         cel.indexBuffer = new Uint8Array(stored.indexData);
         indexedCels.push({ cel, hasImage });
@@ -76,7 +81,18 @@ export async function prepareProjectForLoad(file: ProjectFile) {
         members.push(cel);
         groups.set(stored.linkedCelId, members);
       }
+      if (++preparedCount % 64 === 0) await yieldProjectLoad(isDisposed);
     }
+    if (++preparedCount % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  for (let offset = 0; offset < rasterJobs.length; offset += 8) {
+    if (isDisposed()) throw new Error('Project was disposed during load');
+    const results = await Promise.allSettled(rasterJobs.slice(offset, offset + 8).map(job =>
+      loadImageDataToCanvas(job.data, job.canvas)
+    ));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+    if (offset + 8 < rasterJobs.length) await yieldProjectLoad(isDisposed);
   }
   const animation: PreparedProjectAnimation = {
     frames, cels, currentFrameId: frames[file.animation.currentFrameIndex]?.id ?? frames[0]?.id ?? '',
@@ -85,10 +101,12 @@ export async function prepareProjectForLoad(file: ProjectFile) {
   return { layers, animation, indexedCels, legacyCels, groups };
 }
 
-export function finishPreparedProject(
+export async function finishPreparedProject(
   prepared: Awaited<ReturnType<typeof prepareProjectForLoad>>,
   colors: string[],
-): void {
+  isDisposed: () => boolean,
+): Promise<Set<string>> {
+  let completed = 0;
   const { colorToIndex } = buildColorMaps(colors);
   const palette = {
     getColorIndex: (color: string) => getColorIndex(color, colorToIndex),
@@ -105,9 +123,11 @@ export function finishPreparedProject(
   };
   for (const cel of prepared.legacyCels) {
     cel.indexBuffer = buildIndexBufferFromCanvas(cel.canvas, palette, true);
+    if (++completed % 64 === 0) await yieldProjectLoad(isDisposed);
   }
   for (const { cel, hasImage } of prepared.indexedCels) {
     if (!hasImage && !cel.textCelData) rebuildCanvasFromIndices(cel.canvas, cel.indexBuffer!, colors);
+    if (++completed % 64 === 0) await yieldProjectLoad(isDisposed);
   }
   for (const members of prepared.groups.values()) {
     const source = members[0];
@@ -115,8 +135,34 @@ export function finishPreparedProject(
       cel.canvas = source.canvas;
       cel.indexBuffer = source.indexBuffer;
       cel.linkType = source.linkType;
+      if (++completed % 64 === 0) await yieldProjectLoad(isDisposed);
     }
   }
+  const usedColors = new Set<string>();
+  const scanned = new Set<HTMLCanvasElement>();
+  for (const cel of prepared.animation.cels.values()) {
+    if (!cel.textCelData && !scanned.has(cel.canvas)) {
+      scanned.add(cel.canvas);
+      addOpaqueCanvasColors(cel.canvas, usedColors);
+    }
+    if (++completed % 64 === 0) await yieldProjectLoad(isDisposed);
+  }
+  if (isDisposed()) throw new Error('Project was disposed during load');
+  return usedColors;
+}
+
+async function yieldProjectLoad(isDisposed: () => boolean): Promise<void> {
+  // MessageChannel yields to browser tasks without hidden-tab timer throttling.
+  await new Promise<void>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+  if (isDisposed()) throw new Error('Project was disposed during load');
 }
 
 function createLoadCanvas(file: ProjectFile): HTMLCanvasElement {

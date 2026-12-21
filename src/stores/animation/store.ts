@@ -117,7 +117,12 @@ class AnimationStore {
     }
   }
 
+  private disposed = false;
+
+  get isDisposed(): boolean { return this.disposed; }
+
   startPaletteSync() {
+    this.disposed = false;
     if (this.cleanupPaletteSync) return;
 
     this.cleanupPaletteSync = paletteSync.startPaletteSync(
@@ -782,6 +787,7 @@ class AnimationStore {
   // ===== Lifecycle =====
 
   dispose() {
+    this.disposed = true;
     this.stopPlayback();
     this.stopPaletteSync();
   }

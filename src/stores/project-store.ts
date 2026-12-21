@@ -489,9 +489,9 @@ class ProjectStore {
         .map((layer) => [layer.id, new Uint8Array(layer.data)])
     );
 
-    const prepared = await prepareProjectForLoad(file);
+    const prepared = await prepareProjectForLoad(file, () => this.animation.isDisposed);
     const colors = [...(file.palette ?? this.palette.mainColors.value)];
-    finishPreparedProject(prepared, colors);
+    const usedColors = await finishPreparedProject(prepared, colors, () => this.animation.isDisposed);
     if (file.palette !== undefined) {
       this.palette.restorePaletteForLoad(file.palette, file.paletteEntries?.map(entry => entry.id));
     } else {
@@ -504,7 +504,7 @@ class ProjectStore {
     this.guidedDrawing.load(file.guidedDrawing);
     this.layers.layers.value = prepared.layers;
     this.animation.commitProjectLoad(prepared.animation);
-    this.palette.refreshUsedColors();
+    this.palette.restoreUsedColorsForLoad(usedColors);
     if (prepared.layers[0]) this.layers.setActiveLayer(prepared.layers[0].id);
     this.loadedGroupLayerData = loadedGroupLayerData;
     this.resetProjectLocalState();

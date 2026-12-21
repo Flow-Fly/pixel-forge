@@ -345,6 +345,39 @@ describe('project save -> load -> save round-trip (structural)', () => {
     expect(paletteStore.mainColors.value).toEqual(colors);
   });
 
+  it('decodes eight rasters concurrently and settles in-flight work before rejecting', async () => {
+    const saved = await buildSampleProject();
+    const original = animationStore.cels.value;
+    const pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    mockedLoadImageDataToCanvas.mockImplementation(() => new Promise<void>((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }));
+    saved.frames = Array.from({ length: 60 }, (_, order) => ({
+      ...saved.frames[0], id: `pooled-${order}`, order,
+      cels: saved.frames[0].cels.map((cel, index) => ({ ...cel, id: `pool-cel-${order}-${index}` })),
+    }));
+    let settled = false;
+    const loading = projectStore.loadProject(saved).finally(() => { settled = true; });
+    const rejected = expect(loading).rejects.toThrow('decode failure');
+    try {
+      // Allow load-local preparation to yield before the pool starts.
+      while (pending.length === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      expect(pending).toHaveLength(8);
+      pending[0].reject(new Error('decode failure'));
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      for (const job of pending.slice(1).reverse()) job.resolve();
+      await rejected;
+      expect(pending).toHaveLength(8);
+      expect(animationStore.cels.value).toBe(original);
+    } finally {
+      for (const job of pending) job.resolve();
+      mockedLoadImageDataToCanvas.mockImplementation(async (data, canvas) => {
+        canvasBytes.set(canvas, new Uint8Array(data));
+      });
+    }
+  });
+
   it('preserves project metadata, layers, frames, palette, and tags', async () => {
     const saved = await buildSampleProject();
 

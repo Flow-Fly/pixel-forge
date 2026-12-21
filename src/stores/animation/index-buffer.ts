@@ -314,7 +314,7 @@ function pixelToHex(data: Uint8ClampedArray, index: number): string {
     b.toString(16).padStart(2, '0');
 }
 
-function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<string>): void {
+export function addOpaqueCanvasColors(canvas: HTMLCanvasElement, usedColors: Set<string>): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 

@@ -811,6 +811,10 @@ class PaletteStore {
     return colors;
   }
 
+  restoreUsedColorsForLoad(colors: Set<string>): void {
+    this.usedColors.value = colors;
+  }
+
   refreshUsedColors(): void {
     const colors = this.refs.getAnimationSource()?.scanUsedColorsFromCanvas() ?? new Set<string>();
     const normalized = new Set<string>();
