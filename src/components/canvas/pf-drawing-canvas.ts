@@ -280,22 +280,30 @@ export class PFDrawingCanvas extends BaseComponent {
   renderCanvas(context: ProjectContext = this.context) {
     if (!this.ctx || context !== this.context) return;
     if (context.frameDifferences.active) {
-      const frames = context.animation.frames.value;
-      const index = frames.findIndex(frame => frame.id === context.animation.currentFrameId.value);
-      const scratch = document.createElement('canvas');
-      scratch.width = this.width;
-      scratch.height = this.height;
-      const target = scratch.getContext('2d')!;
-      compositeFrame(frames[index - 1].id, target, { context });
-      const previous = target.getImageData(0, 0, this.width, this.height);
-      compositeFrame(frames[index].id, target, { context });
-      const result = compareFramePixels(previous, target.getImageData(0, 0, this.width, this.height));
-      this.ctx.putImageData(result.pixels, 0, 0);
-      const { added, removed, changed } = result.counts;
-      context.frameDifferences.status.value = { previous: index, current: index + 1, added, removed, changed };
+      this.renderFrameDifferences(context);
       return;
     }
 
+    this.renderArtworkCanvas(context);
+  }
+
+  private renderFrameDifferences(context: ProjectContext) {
+    const frames = context.animation.frames.value;
+    const index = frames.findIndex(frame => frame.id === context.animation.currentFrameId.value);
+    const scratch = document.createElement('canvas');
+    scratch.width = this.width;
+    scratch.height = this.height;
+    const target = scratch.getContext('2d')!;
+    compositeFrame(frames[index - 1].id, target, { context });
+    const previous = target.getImageData(0, 0, this.width, this.height);
+    compositeFrame(frames[index].id, target, { context });
+    const result = compareFramePixels(previous, target.getImageData(0, 0, this.width, this.height));
+    this.ctx.putImageData(result.pixels, 0, 0);
+    const { added, removed, changed } = result.counts;
+    context.frameDifferences.status.value = { previous: index, current: index + 1, added, removed, changed };
+  }
+
+  private renderArtworkCanvas(context: ProjectContext) {
     const referencePlan = createReferenceLayerRenderPlan(context.layers.layers.value);
     const hasReferences = this.hasReferenceEntries(referencePlan);
     const fullRedraw = context.dirtyRect.consumeFullRedraw() || hasReferences;

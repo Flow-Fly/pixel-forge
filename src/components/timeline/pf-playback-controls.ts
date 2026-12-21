@@ -190,29 +190,14 @@ export class PFPlaybackControls extends BaseComponent {
     return `${ms}ms`;
   }
 
-  render() {
-    const animation = this.context.animation;
-    const isPlaying = animation.isPlaying.value;
-    const frameCount = animation.frames.value.length;
-    const effectiveFPS = this.getEffectiveFPS();
-    const totalDuration = this.getTotalDuration();
+  private renderFrameDifferences() {
     const differences = this.context.frameDifferences;
     const inspecting = differences.active;
     const status = differences.status.value;
     const differenceTitle = differences.available
       ? 'Frame differences (hold D; Escape to exit)'
       : 'Frame differences unavailable: needs a previous frame and no active edit or playback';
-    const guidedProject = this.context.guidedDrawing.active;
-
-      return html`
-      <button type="button" aria-label="First frame" @click=${() => animation.goToFrame(animation.frames.value[0]?.id)}>|&lt;</button>
-      <button type="button" class=${isPlaying ? 'active' : ''} aria-label=${isPlaying ? 'Pause playback' : 'Play playback'} @click=${this.togglePlay}>
-        ${isPlaying ? 'Pause' : 'Play'}
-      </button>
-      <button type="button" aria-label="Last frame" @click=${() => animation.goToFrame(animation.frames.value[frameCount - 1]?.id)}>
-        &gt;|
-      </button>
-
+    return html`
       <button type="button" aria-label=${differenceTitle} title=${differenceTitle}
         aria-pressed=${String(inspecting)} class=${inspecting ? 'difference-toggle active' : 'difference-toggle'}
         ?disabled=${!differences.available} @click=${() => differences.toggle()}>
@@ -229,6 +214,27 @@ export class PFPlaybackControls extends BaseComponent {
           <span style="color: rgb(${DIFFERENCE_COLORS.changed.slice(0, 3).join(' ')})">Δ <span class="difference-word">changed </span>${status.changed}</span>
           </span>
         </span>` : nothing}
+    `;
+  }
+
+  render() {
+    const animation = this.context.animation;
+    const isPlaying = animation.isPlaying.value;
+    const frameCount = animation.frames.value.length;
+    const effectiveFPS = this.getEffectiveFPS();
+    const totalDuration = this.getTotalDuration();
+    const guidedProject = this.context.guidedDrawing.active;
+
+      return html`
+      <button type="button" aria-label="First frame" @click=${() => animation.goToFrame(animation.frames.value[0]?.id)}>|&lt;</button>
+      <button type="button" class=${isPlaying ? 'active' : ''} aria-label=${isPlaying ? 'Pause playback' : 'Play playback'} @click=${this.togglePlay}>
+        ${isPlaying ? 'Pause' : 'Play'}
+      </button>
+      <button type="button" aria-label="Last frame" @click=${() => animation.goToFrame(animation.frames.value[frameCount - 1]?.id)}>
+        &gt;|
+      </button>
+
+      ${this.renderFrameDifferences()}
 
       ${this.compact
         ? nothing

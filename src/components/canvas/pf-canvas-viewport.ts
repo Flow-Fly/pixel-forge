@@ -187,19 +187,28 @@ export class PFCanvasViewport extends BaseComponent {
       return;
     }
     if (!this.context.frameDifferences.active) return;
-    if ((event.ctrlKey || event.metaKey || event.altKey) && !event.key.startsWith('Arrow')) return;
+    if (this.preserveInspectionKey(event)) return;
     if (event.key === 'Escape') {
       this.context.frameDifferences.clear();
-    } else if (shouldPreserveNativeKeyboardBehavior(event) || event.key === 'Tab') {
-      return;
-    } else if (event.key.toLowerCase() === 'd' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-      return;
     } else if (event.key === 'Enter') {
       togglePlayback(this.context.animation);
     }
     event.preventDefault();
     event.stopImmediatePropagation();
   };
+
+  private preserveInspectionKey(event: KeyboardEvent): boolean {
+    const modified = event.ctrlKey || event.metaKey || event.altKey;
+    if (modified && !event.key.startsWith('Arrow')) return true;
+    if (event.key === 'Escape') return false;
+    return shouldPreserveNativeKeyboardBehavior(event) || event.key === 'Tab' ||
+      this.isDifferenceHoldKey(event);
+  }
+
+  private isDifferenceHoldKey(event: KeyboardEvent): boolean {
+    return event.key.toLowerCase() === 'd' &&
+      !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  }
 
   private initGrid() {
     if (!this.gridCanvas) return;
