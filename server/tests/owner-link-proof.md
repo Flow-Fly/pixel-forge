@@ -8,4 +8,8 @@ This policy is test-only. Better Auth supplies provider callbacks, state validat
 
 Initial tests cover both provider orders, different candidate emails, denial of ordinary login for an unbound identity, no binding before confirmation, both providers reaching the original owner through independent clients and refusal of repeated confirmation.
 
-Failure cases and complete delivery verification remain in progress. Memory-adapter serialization is not a database isolation proof.
+The failure suite covers cancellation, expiry at exactly five minutes, acceptance immediately before expiry, sign-out, revoked sessions, wrong clients, switched owners, replay, replaced intent, concurrent confirmation and a candidate bound to another owner. Confirmation echoes the opaque preview intent ID. A final account-create hook checks expiry and the original live session at the persistence boundary. Direct linking remains disabled. The fixture serializes candidate confirmation for one owner and retains the original binding after denial.
+
+Memory-adapter serialization is not a database isolation proof. Real provider reauthentication prompts, production session lifetimes, database uniqueness, deployment and owner interface remain unproven. The synthetic provider proves a new callback in each phase but does not demonstrate a real human repeating provider authentication. Neither cloud access nor editor authority is granted.
+
+The public callback paths supplied by the framework may emit its ordinary error redirects before the policy hook is reached. Ordinary admission privacy regressions remain unchanged. The pending-candidate proof lives in process memory for this test only.

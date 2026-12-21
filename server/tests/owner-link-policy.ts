@@ -33,7 +33,8 @@ const denied = () => new APIError('FORBIDDEN', { code: 'link_denied', message: '
 export function ownerLinkPolicy(initialProvider: string, initialSubject: string) {
   const intents = new Map<string, Intent>();
   const completing = new Set<string>();
-  const authorized = new WeakSet<object>();
+  const authorized = new WeakMap<object, Intent>();
+  const linkedOwners = new Set<string>();
   async function session(ctx: Context) {
     const current = await getAuthoritativeSessionFromCtx(ctx);
     if (!current) throw denied();
@@ -69,7 +70,12 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
   }
   const validate: Validation = async (data, ctx) => {
     if (data.source.action !== 'link-account') return;
-    if (authorized.has(ctx)) return;
+    const writeIntent = authorized.get(ctx);
+    if (writeIntent) {
+      if (Date.now() >= writeIntent.deadline || linkedOwners.has(writeIntent.owner))
+        return { error: 'link_denied' };
+      return;
+    }
     const state = await getOAuthState();
     try {
       const { intent } = await active(ctx);
@@ -139,6 +145,7 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
           const { current, intent } = await active(ctx);
           if (intent.phase !== 'confirm' || !intent.proof) throw denied();
           return ctx.json({
+            intentId: intent.id,
             ownerId: current.user.id,
             existing: { provider: initialProvider, subject: initialSubject },
             candidate: {
@@ -161,7 +168,13 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
         async (ctx) => {
           post(ctx);
           const { current, intent } = await active(ctx);
-          if (intent.phase !== 'confirm' || !intent.proof || completing.has(current.user.id))
+          if (
+            intent.phase !== 'confirm' ||
+            !intent.proof ||
+            completing.has(current.user.id) ||
+            linkedOwners.has(current.user.id) ||
+            ctx.body?.intentId !== intent.id
+          )
             throw denied();
           intents.delete(current.session.id);
           completing.add(current.user.id);
@@ -173,7 +186,7 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
               Date.now() >= intent.deadline
             )
               throw denied();
-            authorized.add(ctx);
+            authorized.set(ctx, intent);
             const proof = intent.proof;
             const result = await linkOAuthAccount(ctx, {
               link: { userId: current.user.id, email: current.user.email },
@@ -182,6 +195,7 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
               account: { providerId: proof.provider, accountId: proof.subject },
             });
             if (!result.linked) throw denied();
+            linkedOwners.add(current.user.id);
             return ctx.json({ linked: true });
           } finally {
             authorized.delete(ctx);
@@ -205,5 +219,26 @@ export function ownerLinkPolicy(initialProvider: string, initialSubject: string)
       }
     },
   };
-  return { plugin, validate };
+  const beforeCreate: NonNullable<
+    NonNullable<NonNullable<BetterAuthOptions['databaseHooks']>['account']>['create']
+  >['before'] = async (account, ctx) => {
+    if (!ctx) return false;
+    const intent = authorized.get(ctx);
+    if (!intent || Date.now() >= intent.deadline || linkedOwners.has(intent.owner)) return false;
+    const current = await session(ctx);
+    if (
+      current.session.id !== intent.session ||
+      current.user.id !== intent.owner ||
+      Date.now() >= intent.deadline
+    )
+      return false;
+    if (
+      account.userId !== intent.owner ||
+      account.providerId !== intent.proof?.provider ||
+      account.accountId !== intent.proof.subject
+    )
+      return false;
+    return { data: account };
+  };
+  return { plugin, validate, beforeCreate };
 }

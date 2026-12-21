@@ -39,7 +39,7 @@ const disabledPaths = [
 type Row = Record<string, unknown>;
 type Profile = { subject: string; email: string; name: string };
 
-export function createOwnerSignInFixture(enrolled = true, linking?: Provider) {
+export function createOwnerSignInFixture(enrolled = true, linking?: Provider, conflict = false) {
   const now = new Date();
   const database: Record<string, Row[]> = {
     user: enrolled
@@ -67,6 +67,24 @@ export function createOwnerSignInFixture(enrolled = true, linking?: Provider) {
     session: [],
     verification: [],
   };
+  if (conflict) {
+    database.user.push({
+      id: 'owner-B',
+      email: 'other@example.test',
+      name: 'Synthetic other',
+      emailVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    database.account.push({
+      id: 'other-binding',
+      providerId: 'github',
+      accountId: '98765',
+      userId: 'owner-B',
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
   const pending: Array<{ url: string; method: string; response: Response }> = [];
   let unexpectedCalls = 0;
   let consoleCalls = 0;
@@ -110,6 +128,7 @@ export function createOwnerSignInFixture(enrolled = true, linking?: Provider) {
         allowDifferentEmails: Boolean(linking),
       },
     },
+    databaseHooks: policy ? { account: { create: { before: policy.beforeCreate } } } : undefined,
     user: policy ? { validateUserInfo: policy.validate } : undefined,
     disabledPaths,
     plugins: [
