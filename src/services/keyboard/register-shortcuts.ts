@@ -1,3 +1,4 @@
+import { navigateDistinctPose } from '../distinct-pose-navigation';
 import { keyboardService } from './shortcuts';
 import { toolStore, type ToolType } from '../../stores/tools';
 import { brushStore } from '../../stores/brush';
@@ -722,13 +723,13 @@ const animationShortcuts: ShortcutGroup = [
   {
     key: 'ArrowLeft',
     modifiers: ['shift'],
-    action: () => moveSelectionByArrow(-10, 0),
+    action: () => moveSelectionOrFrame(-10, 0, context => navigateDistinctPose(context, -1)),
     description: 'Move selection left 10px',
   },
   {
     key: 'ArrowRight',
     modifiers: ['shift'],
-    action: () => moveSelectionByArrow(10, 0),
+    action: () => moveSelectionOrFrame(10, 0, context => navigateDistinctPose(context, 1)),
     description: 'Move selection right 10px',
   },
   {

@@ -353,3 +353,36 @@ it('scrubs only Preview and restores selection on exit, playback, drag, scroll, 
   timeline.remove();
   expect(context.animation.previewFrameId.value).toBeNull();
 });
+
+it('reveals a distinct destination without stealing outside focus and focuses collapsed representatives', async () => {
+  const context = createProjectContext();
+  contexts.push(context);
+  context.animation.frames.value = Array.from({ length: 60 }, (_, index) => ({ id: `pose-${index}`, duration: 100 }));
+  context.animation.currentFrameId.value = 'pose-0';
+  setActiveProjectContext(context);
+  const outside = document.createElement('button');
+  outside.textContent = 'Outside';
+  const timeline = document.createElement('pf-timeline');
+  timeline.style.cssText = 'display:flex;width:640px;height:300px';
+  document.body.append(outside, timeline);
+  await settle();
+  const viewport = timeline.shadowRoot!.querySelector<HTMLElement>('.header-frames')!;
+  const cells = viewport.querySelector('pf-timeline-header')!.shadowRoot!.querySelector('pf-timeline-frame-cells')!;
+  await page.getByText('Outside', { exact: true }).hover();
+  outside.focus();
+  context.animation.previewFrameId.value = 'pose-2';
+  context.animation.poseRevealFrameId.value = 'pose-59';
+  await settle();
+  expect(document.activeElement).toBe(outside);
+  expect(viewport.scrollLeft).toBeGreaterThan(0);
+  expect(context.animation.previewFrameId.value).toBe('pose-2');
+  context.animation.tags.value = [{ id: 'hold', name: 'Generated hold', color: '#ff0000', startFrameIndex: 30, endFrameIndex: 40, collapsed: true }];
+  await settle();
+  const first = cells.shadowRoot!.querySelector<HTMLButtonElement>('button')!;
+  first.focus();
+  context.animation.poseRevealFrameId.value = 'pose-35';
+  await settle();
+  expect((cells.shadowRoot!.activeElement as HTMLElement).dataset.frameId).toBe('pose-30');
+  expect(context.animation.tags.value[0].collapsed).toBe(true);
+  expect(context.animation.previewFrameId.value).toBe('pose-30');
+});

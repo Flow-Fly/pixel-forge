@@ -167,6 +167,8 @@ const animationNavigationShortcuts: ShortcutCategory = {
   name: "Navigation",
   shortcuts: [
     { key: "left", action: "Previous frame" },
+    { key: "shift+left", action: "Previous distinct pose (no selection)" },
+    { key: "shift+right", action: "Next distinct pose (no selection)" },
     { key: "right", action: "Next frame" },
     { key: "home", action: "First frame" },
     { key: "end", action: "Last frame" },

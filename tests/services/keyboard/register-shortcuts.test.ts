@@ -1,3 +1,4 @@
+import * as poseNavigation from '../../../src/services/distinct-pose-navigation';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import 'fake-indexeddb/auto';
 import { MOD_PRIMARY } from '../../../src/utils/platform';
@@ -533,6 +534,30 @@ describe('registerShortcuts', () => {
       expect(activeExecute).toHaveBeenCalledOnce();
       expect(defaultExecute).not.toHaveBeenCalled();
     } finally {
+      restoreDefaultProjectContext();
+      context.dispose();
+    }
+  });
+
+  it('routes shifted arrows to poses without selection and preserves floating nudges', () => {
+    const context = createProjectContext();
+    setActiveProjectContext(context);
+    const pose = vi.spyOn(poseNavigation, 'navigateDistinctPose').mockImplementation(() => {});
+    try {
+      registerShortcuts();
+      shortcutAction('shift+ArrowRight')?.();
+      shortcutAction('shift+ArrowLeft')?.();
+      expect(pose.mock.calls).toEqual([[context, 1], [context, -1]]);
+      pose.mockClear();
+      context.selection.setFloating({ width: 1, height: 1, data: new Uint8ClampedArray(4) } as ImageData, { x: 0, y: 0, width: 1, height: 1 }, 'rectangle');
+      const move = vi.spyOn(context.selection, 'moveFloat');
+      shortcutAction('shift+ArrowRight')?.();
+      expect(move).toHaveBeenLastCalledWith(10, 0);
+      shortcutAction('shift+ArrowLeft')?.();
+      expect(move).toHaveBeenLastCalledWith(-10, 0);
+      expect(pose).not.toHaveBeenCalled();
+    } finally {
+      pose.mockRestore();
       restoreDefaultProjectContext();
       context.dispose();
     }
